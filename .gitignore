@@ -1,0 +1,3 @@
+downloads/*
+!downloads/checksums.sha256
+System Volume Information/

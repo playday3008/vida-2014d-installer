@@ -161,28 +161,54 @@ try {
     $cmd = $conn.CreateCommand()
     $cmd.CommandTimeout = 120
     $marketFactorId = New-DeterministicGuid 'marketfactor-countries'
+    $lexCountriesId   = New-DeterministicGuid 'lexicon-countries'
+    $lexMpCountriesId = New-DeterministicGuid 'lexicon-mpcountries'
+    $lexCustTypeId    = New-DeterministicGuid 'lexicon-customertype'
+    $lexIntId  = New-DeterministicGuid 'lexicon-pg-INT'
+    $lexAmeId  = New-DeterministicGuid 'lexicon-pg-AME'
+    $lexNorId  = New-DeterministicGuid 'lexicon-pg-NOR'
+    $lexEurId  = New-DeterministicGuid 'lexicon-pg-EUR'
     $cmd.CommandText = "USE [AccessServer]`r`n" +
+        # ---- LexiconIds (must exist before referencing tables) ----
+        "IF NOT EXISTS (SELECT 1 FROM LexiconIds WHERE Id=@lexIntId) " +
+        "INSERT LexiconIds (Id,ObjVersion,Changed,sourceEntity) VALUES (@lexIntId,0,GETDATE(),N'PartnerGroups')`r`n" +
+        "IF NOT EXISTS (SELECT 1 FROM LexiconIds WHERE Id=@lexAmeId) " +
+        "INSERT LexiconIds (Id,ObjVersion,Changed,sourceEntity) VALUES (@lexAmeId,0,GETDATE(),N'PartnerGroups')`r`n" +
+        "IF NOT EXISTS (SELECT 1 FROM LexiconIds WHERE Id=@lexNorId) " +
+        "INSERT LexiconIds (Id,ObjVersion,Changed,sourceEntity) VALUES (@lexNorId,0,GETDATE(),N'PartnerGroups')`r`n" +
+        "IF NOT EXISTS (SELECT 1 FROM LexiconIds WHERE Id=@lexEurId) " +
+        "INSERT LexiconIds (Id,ObjVersion,Changed,sourceEntity) VALUES (@lexEurId,0,GETDATE(),N'PartnerGroups')`r`n" +
+        "IF NOT EXISTS (SELECT 1 FROM LexiconIds WHERE Id=@lexCustTypeId) " +
+        "INSERT LexiconIds (Id,ObjVersion,Changed,sourceEntity) VALUES (@lexCustTypeId,0,GETDATE(),N'CustomerTypes')`r`n" +
+        "IF NOT EXISTS (SELECT 1 FROM LexiconIds WHERE Id=@lexCountriesId) " +
+        "INSERT LexiconIds (Id,ObjVersion,Changed,sourceEntity) VALUES (@lexCountriesId,0,GETDATE(),N'Countries')`r`n" +
+        "IF NOT EXISTS (SELECT 1 FROM LexiconIds WHERE Id=@lexMpCountriesId) " +
+        "INSERT LexiconIds (Id,ObjVersion,Changed,sourceEntity) VALUES (@lexMpCountriesId,0,GETDATE(),N'Countries')`r`n" +
+        # ---- PartnerGroups ----
         "IF NOT EXISTS (SELECT 1 FROM PartnerGroups WHERE Id=@intMarketId) " +
         "INSERT PartnerGroups (Id,ObjVersion,Changed,partnerGroupCode,fkLexiconId) " +
-        "VALUES (@intMarketId,0,GETDATE(),N'INT',NULL)`r`n" +
+        "VALUES (@intMarketId,0,GETDATE(),N'INT',@lexIntId)`r`n" +
         "IF NOT EXISTS (SELECT 1 FROM PartnerGroups WHERE Id=@ameMarketId) " +
         "INSERT PartnerGroups (Id,ObjVersion,Changed,partnerGroupCode,fkLexiconId) " +
-        "VALUES (@ameMarketId,0,GETDATE(),N'AME',NULL)`r`n" +
+        "VALUES (@ameMarketId,0,GETDATE(),N'AME',@lexAmeId)`r`n" +
         "IF NOT EXISTS (SELECT 1 FROM PartnerGroups WHERE Id=@norMarketId) " +
         "INSERT PartnerGroups (Id,ObjVersion,Changed,partnerGroupCode,fkLexiconId) " +
-        "VALUES (@norMarketId,0,GETDATE(),N'NOR',NULL)`r`n" +
+        "VALUES (@norMarketId,0,GETDATE(),N'NOR',@lexNorId)`r`n" +
         "IF NOT EXISTS (SELECT 1 FROM PartnerGroups WHERE Id=@eurMarketId) " +
         "INSERT PartnerGroups (Id,ObjVersion,Changed,partnerGroupCode,fkLexiconId) " +
-        "VALUES (@eurMarketId,0,GETDATE(),N'EUR',NULL)`r`n" +
+        "VALUES (@eurMarketId,0,GETDATE(),N'EUR',@lexEurId)`r`n" +
+        # ---- CustomerTypes ----
         "IF NOT EXISTS (SELECT 1 FROM CustomerTypes WHERE Id=@customerTypeId) " +
         "INSERT CustomerTypes (Id,ObjVersion,Changed,type,partnerpfx,fkLexiconId) " +
-        "VALUES (@customerTypeId,0,GETDATE(),N'AUTH. DEALER',N'',NULL)`r`n" +
+        "VALUES (@customerTypeId,0,GETDATE(),N'AUTH. DEALER',N'',@lexCustTypeId)`r`n" +
+        # ---- Countries ----
         "IF NOT EXISTS (SELECT 1 FROM Countries WHERE Id=@countriesId) " +
         "INSERT Countries (Id,ObjVersion,Changed,countrycode,distrEmail,fkLexiconId) " +
-        "VALUES (@countriesId,0,GETDATE(),N'INT',N'',NULL)`r`n" +
+        "VALUES (@countriesId,0,GETDATE(),N'INT',N'',@lexCountriesId)`r`n" +
         "IF NOT EXISTS (SELECT 1 FROM Countries WHERE Id=@mpCountriesId) " +
         "INSERT Countries (Id,ObjVersion,Changed,countrycode,distrEmail,fkLexiconId) " +
-        "VALUES (@mpCountriesId,0,GETDATE(),N'INT',N'',NULL)`r`n" +
+        "VALUES (@mpCountriesId,0,GETDATE(),N'INT',N'',@lexMpCountriesId)`r`n" +
+        # ---- MenuPricing_MarketFactor ----
         "IF NOT EXISTS (SELECT 1 FROM MenuPricing_MarketFactor WHERE fkCountries=@countriesId) " +
         "INSERT MenuPricing_MarketFactor (Id,ObjVersion,Changed,fkCountries,Factor) " +
         "VALUES (@marketFactorId,0,GETDATE(),@countriesId,100)`r`n" +
@@ -223,6 +249,13 @@ try {
     $cmd.Parameters.AddWithValue('@norMarketId', $markets['NOR']) | Out-Null
     $cmd.Parameters.AddWithValue('@eurMarketId', $markets['EUR']) | Out-Null
     $cmd.Parameters.AddWithValue('@marketFactorId', $marketFactorId) | Out-Null
+    $cmd.Parameters.AddWithValue('@lexCountriesId', $lexCountriesId) | Out-Null
+    $cmd.Parameters.AddWithValue('@lexMpCountriesId', $lexMpCountriesId) | Out-Null
+    $cmd.Parameters.AddWithValue('@lexCustTypeId', $lexCustTypeId) | Out-Null
+    $cmd.Parameters.AddWithValue('@lexIntId', $lexIntId) | Out-Null
+    $cmd.Parameters.AddWithValue('@lexAmeId', $lexAmeId) | Out-Null
+    $cmd.Parameters.AddWithValue('@lexNorId', $lexNorId) | Out-Null
+    $cmd.Parameters.AddWithValue('@lexEurId', $lexEurId) | Out-Null
     $cmd.ExecuteNonQuery() | Out-Null
 
     # Create users with parameterized queries

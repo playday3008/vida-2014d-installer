@@ -1,0 +1,75 @@
+name: Syntax Check
+
+on:
+  push:
+    paths:
+      - "**.ps1"
+      - "**.cmd"
+  pull_request:
+    paths:
+      - "**.ps1"
+      - "**.cmd"
+
+jobs:
+  validate:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Validate PowerShell syntax
+        shell: pwsh
+        run: |
+          $errors = @()
+          Get-ChildItem -Recurse -Filter *.ps1 | ForEach-Object {
+            $tokens = $null
+            $parseErrors = $null
+            [System.Management.Automation.Language.Parser]::ParseFile(
+              $_.FullName, [ref]$tokens, [ref]$parseErrors
+            ) | Out-Null
+            if ($parseErrors.Count -gt 0) {
+              foreach ($e in $parseErrors) {
+                $errors += "$($_.FullName):$($e.Extent.StartLineNumber): $($e.Message)"
+              }
+            } else {
+              Write-Host "OK: $($_.FullName)"
+            }
+          }
+          if ($errors.Count -gt 0) {
+            Write-Host "`n--- Parse errors ---"
+            $errors | ForEach-Object { Write-Host "ERROR: $_" }
+            exit 1
+          }
+          Write-Host "`nAll PowerShell files passed syntax check."
+
+      - name: Validate batch file syntax
+        shell: pwsh
+        run: |
+          $failed = $false
+          Get-ChildItem -Recurse -Filter *.cmd | ForEach-Object {
+            $content = [System.IO.File]::ReadAllBytes($_.FullName)
+            $fileFailed = $false
+            # Must not contain bare LF without CR (should be CRLF)
+            $hasBareLF = $false
+            for ($i = 0; $i -lt $content.Length; $i++) {
+              if ($content[$i] -eq 0x0A -and ($i -eq 0 -or $content[$i - 1] -ne 0x0D)) {
+                $hasBareLF = $true
+                break
+              }
+            }
+            if ($hasBareLF) {
+              Write-Host "ERROR: $($_.FullName) has non-CRLF line endings"
+              $fileFailed = $true
+            }
+            # Check for BOM — cmd.exe misreads UTF-8 BOM as visible characters
+            if ($content.Length -ge 3 -and $content[0] -eq 0xEF -and $content[1] -eq 0xBB -and $content[2] -eq 0xBF) {
+              Write-Host "ERROR: $($_.FullName) has UTF-8 BOM (breaks cmd.exe)"
+              $fileFailed = $true
+            }
+            if ($fileFailed) {
+              $failed = $true
+            } else {
+              Write-Host "OK: $($_.FullName)"
+            }
+          }
+          if ($failed) { exit 1 }
+          Write-Host "`nAll batch files passed validation."

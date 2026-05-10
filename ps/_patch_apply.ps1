@@ -69,7 +69,7 @@ if ($content -match 'subscriptionExpireDate="(\d{4})-') {
     $newDate = "$targetYear-12-31 23:59:59"
     $before = $content
     $content = $content -replace '(subscriptionExpireDate=")\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}', "`${1}$newDate"
-    Set-Content $licFile $content -NoNewline -Encoding UTF8
+    [IO.File]::WriteAllText($licFile, $content, [Text.UTF8Encoding]::new($false))
     if ($content -ne $before) {
         Write-OK "License date set to $newDate"
     } else {
@@ -160,7 +160,32 @@ try {
     # Infrastructure upserts (parameterized)
     $cmd = $conn.CreateCommand()
     $cmd.CommandTimeout = 120
+    $marketFactorId = New-DeterministicGuid 'marketfactor-countries'
     $cmd.CommandText = "USE [AccessServer]`r`n" +
+        "IF NOT EXISTS (SELECT 1 FROM PartnerGroups WHERE Id=@intMarketId) " +
+        "INSERT PartnerGroups (Id,ObjVersion,Changed,partnerGroupCode,fkLexiconId) " +
+        "VALUES (@intMarketId,0,GETDATE(),N'INT',NULL)`r`n" +
+        "IF NOT EXISTS (SELECT 1 FROM PartnerGroups WHERE Id=@ameMarketId) " +
+        "INSERT PartnerGroups (Id,ObjVersion,Changed,partnerGroupCode,fkLexiconId) " +
+        "VALUES (@ameMarketId,0,GETDATE(),N'AME',NULL)`r`n" +
+        "IF NOT EXISTS (SELECT 1 FROM PartnerGroups WHERE Id=@norMarketId) " +
+        "INSERT PartnerGroups (Id,ObjVersion,Changed,partnerGroupCode,fkLexiconId) " +
+        "VALUES (@norMarketId,0,GETDATE(),N'NOR',NULL)`r`n" +
+        "IF NOT EXISTS (SELECT 1 FROM PartnerGroups WHERE Id=@eurMarketId) " +
+        "INSERT PartnerGroups (Id,ObjVersion,Changed,partnerGroupCode,fkLexiconId) " +
+        "VALUES (@eurMarketId,0,GETDATE(),N'EUR',NULL)`r`n" +
+        "IF NOT EXISTS (SELECT 1 FROM CustomerTypes WHERE Id=@customerTypeId) " +
+        "INSERT CustomerTypes (Id,ObjVersion,Changed,type,partnerpfx,fkLexiconId) " +
+        "VALUES (@customerTypeId,0,GETDATE(),N'AUTH. DEALER',N'',NULL)`r`n" +
+        "IF NOT EXISTS (SELECT 1 FROM Countries WHERE Id=@countriesId) " +
+        "INSERT Countries (Id,ObjVersion,Changed,countrycode,distrEmail,fkLexiconId) " +
+        "VALUES (@countriesId,0,GETDATE(),N'INT',N'',NULL)`r`n" +
+        "IF NOT EXISTS (SELECT 1 FROM Countries WHERE Id=@mpCountriesId) " +
+        "INSERT Countries (Id,ObjVersion,Changed,countrycode,distrEmail,fkLexiconId) " +
+        "VALUES (@mpCountriesId,0,GETDATE(),N'INT',N'',NULL)`r`n" +
+        "IF NOT EXISTS (SELECT 1 FROM MenuPricing_MarketFactor WHERE fkCountries=@countriesId) " +
+        "INSERT MenuPricing_MarketFactor (Id,ObjVersion,Changed,fkCountries,Factor) " +
+        "VALUES (@marketFactorId,0,GETDATE(),@countriesId,100)`r`n" +
         "IF NOT EXISTS (SELECT 1 FROM ComputerInfo WHERE Id=@computerInfoId) " +
         "INSERT ComputerInfo (Id,ComputerName,MacAddress,MotherBoardId) " +
         "VALUES (@computerInfoId,N'Volvo',N'00:0C:29:78:41:30,00:0C:29:78:41:30',N'None')`r`n" +
@@ -194,6 +219,10 @@ try {
     $cmd.Parameters.AddWithValue('@distributionId', $distributionId) | Out-Null
     $cmd.Parameters.AddWithValue('@customerTypeId', $customerTypeId) | Out-Null
     $cmd.Parameters.AddWithValue('@mpCountriesId', $mpCountriesId) | Out-Null
+    $cmd.Parameters.AddWithValue('@ameMarketId', $markets['AME']) | Out-Null
+    $cmd.Parameters.AddWithValue('@norMarketId', $markets['NOR']) | Out-Null
+    $cmd.Parameters.AddWithValue('@eurMarketId', $markets['EUR']) | Out-Null
+    $cmd.Parameters.AddWithValue('@marketFactorId', $marketFactorId) | Out-Null
     $cmd.ExecuteNonQuery() | Out-Null
 
     # Create users with parameterized queries

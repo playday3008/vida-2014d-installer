@@ -3,7 +3,7 @@ setlocal
 
 :: ============================================================
 ::  VIDA 2014D Installer
-::  Requires: Windows 7 Pro - Windows 11, PowerShell 3.0+
+::  Requires: Windows 7 Pro - Windows 11, PowerShell 5.0+
 :: ============================================================
 
 :: --- Elevate to admin ---

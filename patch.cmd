@@ -3,7 +3,7 @@ setlocal
 
 :: ============================================================
 ::  VIDA 2014D Patch (standalone)
-::  Requires: PowerShell 3.0+
+::  Requires: PowerShell 5.0+
 :: ============================================================
 
 :: --- Elevate to admin ---

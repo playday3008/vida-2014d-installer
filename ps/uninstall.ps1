@@ -141,11 +141,16 @@ foreach ($root in @("$env:ProgramFiles\Microsoft SQL Server", "${env:ProgramFile
             Remove-Item $sub.FullName -Recurse -Force -ErrorAction SilentlyContinue
         }
     }
-    # Remove shared dirs only if no other SQL instances remain
-    $remaining = Get-ChildItem $root -Directory -ErrorAction SilentlyContinue |
-        Where-Object { $_.Name -match '^MSSQL\d' }
-    if (-not $remaining) {
-        Write-Info "Removing: $root (no other SQL instances)"
+    # The root also holds shared files of other SQL Server versions and tools
+    # (LocalDB, SSMS, client SDKs); remove it only if nothing but empty folders is left
+    # and the whole tree could be scanned
+    $scanErrors = $null
+    $anyFile = Get-ChildItem $root -Recurse -File -Force -ErrorAction SilentlyContinue -ErrorVariable scanErrors |
+        Select-Object -First 1
+    if ($scanErrors) {
+        Write-Info "Keeping: $root (could not scan all of it)"
+    } elseif (-not $anyFile) {
+        Write-Info "Removing: $root (empty)"
         Remove-Item $root -Recurse -Force -ErrorAction SilentlyContinue
     }
 }

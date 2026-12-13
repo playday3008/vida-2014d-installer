@@ -136,7 +136,7 @@ $dirs = @(
 foreach ($root in @("$env:ProgramFiles\Microsoft SQL Server", "${env:ProgramFiles(x86)}\Microsoft SQL Server")) {
     if (-not (Test-Path $root)) { continue }
     foreach ($sub in (Get-ChildItem $root -Directory -ErrorAction SilentlyContinue)) {
-        if ($sub.Name -match "MSSQL12.*\.$instUpper|MSAS12.*\.$instUpper|MSRS12.*\.$instUpper") {
+        if ($sub.Name -match "^(MSSQL|MSAS|MSRS)12\.$([regex]::Escape($instUpper))$") {
             Write-Info "Removing: $($sub.FullName)"
             Remove-Item $sub.FullName -Recurse -Force -ErrorAction SilentlyContinue
         }

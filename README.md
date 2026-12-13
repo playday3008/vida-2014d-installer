@@ -46,10 +46,29 @@ All three auto-elevate to admin. The installer is idempotent — completed steps
 | 3    | `03_vida_setup.ps1`  | Launches VIDA DVD installer (interactive)                 |
 | 4    | `04_java_replace.ps1`| Replaces bundled JDK with 7u80                            |
 | 5    | `05_vida_patch.ps1`  | Applies patch (license + class files)                     |
-| 6    | `06_post_install.ps1`| Firewall rules, registry tweaks, desktop shortcut         |
+| 6    | `06_post_install.ps1`| DEVPATH override, firewall, registry, desktop shortcut    |
+
+## Machine-wide changes (DEVPATH)
+
+VIDA setup (`alba.exe`, through `alba.core.tasks.dll`) is a 32-bit .NET 2.0 program built against the SQL Server 2008 management assemblies (SMO, `Microsoft.SqlServer.*` 10.0.0.0), but SQL Server 2014 only installs 12.0.0.0. VIDA Configuration also loads `Framework.SqlServer.dll`, which references SMO 10.0, but going through all its tabs and saving changes worked without `DEVPATH` on Windows 7 and Windows 11. To bridge the version gap, the installer makes two permanent machine-wide changes:
+
+- The `DEVPATH` system environment variable is set to `C:\VIDAInstall\assemblies`.
+- `<developmentMode developerInstallation="true"/>` is added to the 32-bit .NET 2.0 `machine.config` in `%SystemRoot%\Microsoft.NET\Framework\v2.0.50727\Config`. The original file is backed up once as `machine.config.vida-backup` next to it.
+
+Together they make the .NET 2.0 runtime load assemblies found in `DEVPATH` by file name, without checking their version. Side effects:
+
+- This applies to every 32-bit .NET 2.0-3.5 application on the machine, not only VIDA. Other 32-bit tools built against SQL Server 2005-2012 SMO load the SQL Server 2014 assemblies from `C:\VIDAInstall\assemblies` instead of their own.
+- The .NET 2.0 runtime reads `DEVPATH` as a single directory, so VIDA needs it to itself. If `DEVPATH` was already set, the installer replaces it with a warning and records the old value; `uninstall.cmd` restores it.
+- A user-level `DEVPATH` overrides the system one for that user. The installer warns if the installing user has one.
+
+`C:\VIDAInstall\assemblies` holds symlinks to the SQL Server 2014 assemblies in the GAC. Steps 3 and 6 re-check the links and both settings on every run of `install.cmd`, step 3 before anything else, so re-running it repairs a broken setup even if the run stops later. The rest of the re-run needs the VIDA SQL Server instance (`MSSQL$VIDA`) to be running: if it cannot be reached, step 3 stops with an error after that repair instead of guessing whether VIDA is installed.
+
+`uninstall.cmd` reverts only what the installer changed, as recorded in `HKLM\SOFTWARE\VIDA 2014D Installer`: it restores the previous `DEVPATH` or removes it, removes `developmentMode` (and `<runtime>` if the installer added it), deletes `machine.config.vida-backup` and the registry key. If nothing else changed `machine.config` in the meantime, the original file is restored byte for byte. A `developmentMode` that was present before installation is left alone.
 
 ## Troubleshooting
 
+- **VIDA Monitor does not start after reboot:** Re-run `install.cmd`, then reboot.
+- **SQL Server instance not reachable (step 3):** Start the `MSSQL$VIDA` service (set it to Automatic if it is disabled) and re-run `install.cmd`.
 - **Install failed mid-way:** Re-run `install.cmd` — completed steps are skipped automatically.
 - **Install log:** Check `C:\VIDAInstall\install.log` for details on failures.
 - **DVD not detected:** Ensure the VIDA ISO is mounted/burned and accessible on a drive letter D–Z. The installer looks for `setup.exe` at a known path on each drive.

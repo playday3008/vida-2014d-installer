@@ -258,6 +258,26 @@ function Wait-SqlReady {
     return $false
 }
 
+# Returns $true if the AccessServer database is attached, $false if SQL Server
+# answered and it is not, $null if SQL Server could not be queried (down, login failed)
+function Test-VIDADatabase {
+    $connStr = "Server=$($Script:SqlLocalServer);User Id=$($Script:SqlUser);Password=$($Script:SqlPassword);Connection Timeout=15"
+    $conn = New-Object Data.SqlClient.SqlConnection $connStr
+    $cmd = $null
+    try {
+        $conn.Open()
+        $cmd = $conn.CreateCommand()
+        $cmd.CommandText = "SELECT DB_ID('AccessServer')"
+        return -not ($cmd.ExecuteScalar() -is [DBNull])
+    } catch {
+        Write-Warn "Could not query SQL Server $($Script:SqlLocalServer): $($_.Exception.Message)"
+        return $null
+    } finally {
+        if ($null -ne $cmd) { $cmd.Dispose() }
+        $conn.Dispose()
+    }
+}
+
 # --------------- Process helpers ---------------
 
 function Stop-VidaProcesses {

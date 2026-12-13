@@ -7,10 +7,18 @@ Write-Step '3/6' 'VIDA 2014D Setup'
 # $env:DEVPATH for it.
 Enable-SqlSmoDevPath
 
-# Skip if already installed
-if (Test-Path "$Script:VIDAHome\jboss") {
-    Write-OK 'VIDA appears already installed'
+# Skip only once setup has attached the databases: a failed or cancelled setup
+# also leaves the VIDA directory behind
+$vidaDb = Test-VIDADatabase
+if ($null -eq $vidaDb) {
+    throw "SQL Server instance $($Script:SqlLocalServer) is not reachable, so the installer cannot tell whether VIDA is installed.`nStart the $($Script:SqlServiceName) service (and set it to Automatic if it is disabled), then re-run."
+}
+if ($vidaDb) {
+    Write-OK 'VIDA already installed (AccessServer database attached)'
     return
+}
+if (Test-Path $Script:VIDAHome) {
+    Write-Warn "$($Script:VIDAHome) exists but the VIDA databases are not attached - running VIDA setup again"
 }
 
 # Find DVD (may already be cached from preflight)
@@ -102,6 +110,9 @@ if ($proc.ExitCode -ne 0) {
 
 if (-not (Test-Path $Script:VIDAHome)) {
     throw "VIDA directory ($($Script:VIDAHome)) not found. Installation may have failed."
+}
+if (-not (Test-VIDADatabase)) {
+    Write-Warn "VIDA databases are not attached yet. If VIDA does not work after the reboot, check the setup logs in $($Script:VIDAHome)\System\Log and re-run the installer."
 }
 
 Write-OK 'VIDA setup completed'

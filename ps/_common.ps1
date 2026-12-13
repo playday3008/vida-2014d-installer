@@ -1,5 +1,5 @@
 ﻿# VIDA 2014D - Shared functions
-# Requires PowerShell 3.0+
+# Requires PowerShell 5.0+
 
 # Syntax-check all scripts (once per session, skipped on re-source)
 if (-not $global:_VIDAParseChecked) {

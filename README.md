@@ -1,6 +1,6 @@
 # VIDA 2014D Installer
 
-Automated installer for VIDA 2014D (Volvo diagnostic software), targeting Windows 7 Pro through Windows 11, primarily for QEMU/KVM VMs. PowerShell 3.0+ with batch file entry points. Covers SQL Server Express, JDK replacement, patching, and post-install configuration. Idempotent — can be re-run safely after failures.
+Automated installer for VIDA 2014D (Volvo diagnostic software), targeting Windows 7 SP1 Pro, Windows 8.1, Windows 10 and Windows 11, primarily for QEMU/KVM VMs. PowerShell 5.0+ with batch file entry points. Covers SQL Server Express, JDK replacement, patching, and post-install configuration. Idempotent — can be re-run safely after failures.
 
 ## Disclaimer
 
@@ -8,8 +8,8 @@ This project is not affiliated with, endorsed by, or associated with Volvo, Ford
 
 ## Prerequisites
 
-- **OS:** Windows 7 Pro – Windows 11 (x86 or x64)
-- **PowerShell:** 3.0+ (Windows 7 users: install [WMF 5.1](https://www.microsoft.com/en-us/download/details.aspx?id=54616))
+- **OS:** Windows 7 SP1 Pro, Windows 8.1, Windows 10 or Windows 11 (x86 or x64). Windows 8 (not 8.1) is not supported: WMF 5.1 is not available for it.
+- **PowerShell:** 5.0+ (Windows 7 SP1 and 8.1 users: install [WMF 5.1](https://www.microsoft.com/en-us/download/details.aspx?id=54616); on Windows 7 it needs .NET Framework 4.5.2 or later first)
 - **Admin rights** required
 - **VIDA 2014D ISO** — download from [svdns.info](https://svdns.info/links-downloads/)
   - SHA256: `200a0f8e4faca30c6c0e2aa7035be176c12ad3111658db777015e9fe2044c59f`
@@ -53,7 +53,7 @@ All three auto-elevate to admin. The installer is idempotent — completed steps
 - **Install failed mid-way:** Re-run `install.cmd` — completed steps are skipped automatically.
 - **Install log:** Check `C:\VIDAInstall\install.log` for details on failures.
 - **DVD not detected:** Ensure the VIDA ISO is mounted/burned and accessible on a drive letter D–Z. The installer looks for `setup.exe` at a known path on each drive.
-- **PowerShell version too low:** Windows 7 requires [WMF 5.1](https://www.microsoft.com/en-us/download/details.aspx?id=54616).
+- **PowerShell version too low:** Windows 7 SP1 and 8.1 require [WMF 5.1](https://www.microsoft.com/en-us/download/details.aspx?id=54616) (Windows 7 needs .NET Framework 4.5.2 or later first). Windows 8 must be upgraded to 8.1.
 
 ## Project Structure
 

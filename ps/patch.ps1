@@ -1,4 +1,6 @@
-﻿. "$PSScriptRoot\_common.ps1"
+﻿#Requires -Version 5.0
+
+. "$PSScriptRoot\_common.ps1"
 Assert-Admin
 
 $logDir = 'C:\VIDAInstall'

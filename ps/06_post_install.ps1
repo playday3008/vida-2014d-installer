@@ -138,7 +138,11 @@ if (Test-Path $vidaMonitor) {
 # Network access (bind JBoss to all interfaces instead of localhost only)
 $standaloneXml = Join-Path $Script:VIDAHome 'jboss\standalone\configuration\standalone.xml'
 if (Test-Path $standaloneXml) {
-    $xmlContent = Get-Content $standaloneXml -Raw
+    # Keep the file's encoding: UTF-8 without BOM unless a BOM says otherwise
+    $reader = New-Object IO.StreamReader($standaloneXml, (New-Object Text.UTF8Encoding $false), $true)
+    $xmlContent = $reader.ReadToEnd()
+    $xmlEncoding = $reader.CurrentEncoding
+    $reader.Close()
     $oldBind = '<inet-address value="${jboss.bind.address:127.0.0.1}"/>'
     if ($xmlContent -match [regex]::Escape($oldBind)) {
         Write-Host ''
@@ -147,7 +151,7 @@ if (Test-Path $standaloneXml) {
         $choice = Read-Host '  Bind VIDA to all interfaces (0.0.0.0)? (Y/N)'
         if ($choice -eq 'Y' -or $choice -eq 'y') {
             $xmlContent = $xmlContent.Replace($oldBind, '<any-ipv4-address/>')
-            Set-Content $standaloneXml $xmlContent -NoNewline
+            [IO.File]::WriteAllText($standaloneXml, $xmlContent, $xmlEncoding)
             Write-OK 'Network access enabled (http://<IP>/Vida from other machines)'
         } else {
             Write-OK 'Keeping localhost-only binding'

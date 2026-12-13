@@ -3,7 +3,7 @@
 . "$PSScriptRoot\_common.ps1"
 Assert-Admin
 
-$logDir = 'C:\VIDAInstall'
+$logDir = $Script:VIDAInstallDir
 if (-not (Test-Path $logDir)) { New-Item -ItemType Directory -Path $logDir -Force | Out-Null }
 Start-Transcript -Path "$logDir\patch.log" -Append
 

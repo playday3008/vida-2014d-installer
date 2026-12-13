@@ -378,6 +378,299 @@ function Get-VIDASettingValue([string]$Key, $Default) {
     return $Default
 }
 
+# --------------- SMO assembly override (DEVPATH) ---------------
+
+# alba.exe (VIDA setup) runs on the 32-bit CLR 2.0 and binds Microsoft.SqlServer.*
+# 10.0.0.0, but SQL Server 2014 only ships 12.0.0.0. With developmentMode enabled in
+# the CLR 2.0 machine.config, the runtime loads assemblies from DEVPATH by file name
+# without checking the version.
+# developmentMode without DEVPATH stops every CLR 2.0 program, so both stay set for
+# good: they are never split, and re-running repairs them. VIDA Configuration's SMO
+# 10.0-referencing Framework.SqlServer.dll does not need them: all its tabs opened and
+# changes saved without DEVPATH on Windows 7 and 11.
+# CLR 2.0 reads DEVPATH as a single directory (';'-separated lists only worked up to
+# 1.1), so VIDA needs the variable to itself.
+$Script:DevPathDir        = Join-Path $Script:VIDAInstallDir 'assemblies'
+$Script:Clr2MachineConfig = "$env:SystemRoot\Microsoft.NET\Framework\v2.0.50727\Config\machine.config"
+$Script:EnvKeyPath        = 'SYSTEM\CurrentControlSet\Control\Session Manager\Environment'
+# HKLM key recording what Enable-SqlSmoDevPath changed, so uninstall reverts only that
+$Script:StateKeyPath      = 'SOFTWARE\VIDA 2014D Installer'
+
+function Test-VIDADevPath([string]$Value) {
+    return $Value -and $Value.TrimEnd('\', ';') -eq $Script:DevPathDir
+}
+
+# The 64-bit registry view even from a 32-bit process; on 32-bit Windows the only one
+function Open-LocalMachine([Microsoft.Win32.RegistryView]$View = [Microsoft.Win32.RegistryView]::Registry64) {
+    return [Microsoft.Win32.RegistryKey]::OpenBaseKey([Microsoft.Win32.RegistryHive]::LocalMachine, $View)
+}
+
+function Set-InstallerState([string]$Name, $Value, [Microsoft.Win32.RegistryValueKind]$Kind) {
+    $hklm = Open-LocalMachine
+    try {
+        $key = $hklm.CreateSubKey($Script:StateKeyPath)
+        try { $key.SetValue($Name, $Value, $Kind) } finally { $key.Close() }
+    } finally { $hklm.Close() }
+}
+
+function Get-XmlDocument([string]$Path) {
+    $doc = New-Object Xml.XmlDocument
+    $doc.PreserveWhitespace = $true
+    $doc.Load($Path)
+    # Unary comma: return the document itself, never its enumerated child nodes
+    return ,$doc
+}
+
+function Save-XmlAtomic([Xml.XmlDocument]$Doc, [string]$Path) {
+    $tmp = "$Path.tmp"
+    $Doc.Save($tmp)
+    # [NullString] because PowerShell would pass $null to a string parameter as ''
+    [IO.File]::Replace($tmp, $Path, [NullString]::Value)
+}
+
+# Inserts before the parent's closing-tag whitespace and reuses the indentation of
+# its first child, so the file stays readable. Remove-XmlChild undoes exactly this.
+function Add-XmlChild([Xml.XmlNode]$Parent, [Xml.XmlNode]$Child) {
+    $tail = $Parent.LastChild
+    if ($null -ne $tail -and $tail.NodeType -eq [Xml.XmlNodeType]::Whitespace) {
+        [void]$Parent.InsertBefore($Child, $tail)
+        $first = $Parent.FirstChild
+        if (-not [object]::ReferenceEquals($first, $Child) -and $first.NodeType -eq [Xml.XmlNodeType]::Whitespace) {
+            [void]$Parent.InsertBefore($Parent.OwnerDocument.CreateWhitespace($first.Value), $Child)
+        }
+    } else {
+        [void]$Parent.AppendChild($Child)
+    }
+}
+
+function Remove-XmlChild([Xml.XmlNode]$Node) {
+    $parent = $Node.ParentNode
+    $prev = $Node.PreviousSibling
+    if ($null -ne $prev -and $prev.NodeType -eq [Xml.XmlNodeType]::Whitespace) {
+        [void]$parent.RemoveChild($prev)
+    }
+    [void]$parent.RemoveChild($Node)
+}
+
+# Serialized form for comparing documents; <a/> and <a></a> compare equal
+function Get-NormalizedXml([Xml.XmlDocument]$Doc) {
+    $copy = $Doc.CloneNode($true)
+    foreach ($e in $copy.SelectNodes('//*[not(node())]')) { $e.IsEmpty = $true }
+    return $copy.OuterXml
+}
+
+# Points the machine DEVPATH (and this process's, for the programs it starts) at
+# $Script:DevPathDir, recording a different previous value for uninstall
+function Set-VIDADevPath {
+    if (-not (Test-Path $Script:DevPathDir)) {
+        New-Item -ItemType Directory -Path $Script:DevPathDir -Force | Out-Null
+    }
+    # Read raw so a REG_EXPAND_SZ value can be saved and restored unexpanded
+    $envKey = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey($Script:EnvKeyPath)
+    try {
+        $current = $envKey.GetValue('DEVPATH', $null, [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+        $currentKind = if ($null -ne $current) { $envKey.GetValueKind('DEVPATH') } else { $null }
+    } finally { $envKey.Close() }
+    if (-not (Test-VIDADevPath $current)) {
+        if ($current) {
+            Write-Host ''
+            Write-Warn "Machine DEVPATH is already set to: $current"
+            Write-Warn "VIDA needs DEVPATH to itself (CLR 2.0 reads a single directory), so it is replaced."
+            Write-Warn 'Whatever relied on the old value stops finding its assemblies; uninstall.cmd restores it.'
+            Write-Host ''
+            Set-InstallerState -Name 'PreviousDevPath' -Value $current -Kind $currentKind
+        }
+        [Environment]::SetEnvironmentVariable('DEVPATH', $Script:DevPathDir, 'Machine')
+        Write-OK "DEVPATH set machine-wide: $($Script:DevPathDir)"
+    }
+    $env:DEVPATH = $Script:DevPathDir
+}
+
+function Enable-SqlSmoDevPath {
+    if (-not (Test-Path $Script:DevPathDir)) {
+        New-Item -ItemType Directory -Path $Script:DevPathDir -Force | Out-Null
+    }
+
+    $linked = 0
+    foreach ($gacType in @('GAC_MSIL', 'GAC_32')) {
+        $gacDir = Join-Path "$env:SystemRoot\assembly" $gacType
+        if (-not (Test-Path $gacDir)) { continue }
+        foreach ($asmDir in (Get-ChildItem $gacDir -Directory -Filter 'Microsoft.SqlServer.*' -ErrorAction SilentlyContinue)) {
+            $verDir = Get-ChildItem $asmDir.FullName -Directory -Filter '12.0.0.0__*' -ErrorAction SilentlyContinue | Select-Object -First 1
+            if (-not $verDir) { continue }
+            $dll = Join-Path $verDir.FullName ($asmDir.Name + '.dll')
+            if (-not (Test-Path $dll)) { continue }
+            $link = Join-Path $Script:DevPathDir ($asmDir.Name + '.dll')
+            # Always recreate: existence checks on a dangling link are unreliable, and
+            # File.Delete removes the link itself (no-op if absent)
+            [IO.File]::Delete($link)
+            New-Item -ItemType SymbolicLink -Path $link -Target $dll -Force | Out-Null
+            $linked++
+        }
+    }
+    Write-Info "$linked SQL Server 12.0 assemblies linked into $($Script:DevPathDir)"
+
+    # Drop links whose target is gone and count the usable ones. The target is read
+    # from the link itself and checked directly, which works for dangling links.
+    $usable = 0
+    foreach ($f in @(Get-ChildItem $Script:DevPathDir -Filter '*.dll' -Force -ErrorAction SilentlyContinue)) {
+        if ($f.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+            $target = "$(@($f.Target)[0])" -replace '^\\\?\?\\', ''
+            if ($target -and -not (Test-Path -LiteralPath $target)) {
+                [IO.File]::Delete($f.FullName)
+                Write-Info "Removed dangling link $($f.Name)"
+                continue
+            }
+        }
+        $usable++
+    }
+    $mcPath = $Script:Clr2MachineConfig
+    $mc = $null
+    $dm = $null
+    if (Test-Path $mcPath) {
+        $mc = Get-XmlDocument $mcPath
+        $dm = $mc.SelectSingleNode('/configuration/runtime/developmentMode')
+    }
+    $dmEnabled = $null -ne $dm -and $dm.GetAttribute('developerInstallation') -eq 'true'
+
+    $skipReason = $null
+    if ($usable -eq 0) {
+        $skipReason = "No SQL Server 12.0 assemblies available in $($Script:DevPathDir)"
+    } elseif ($null -eq $mc) {
+        $skipReason = "CLR 2.0 machine.config not found ($mcPath)"
+    }
+    if ($skipReason) {
+        # A developmentMode left without DEVPATH (by older versions of this installer)
+        # stops every CLR 2.0 program; DEVPATH alone changes nothing, even pointing at a
+        # directory without the assemblies
+        if ($dmEnabled -and -not [Environment]::GetEnvironmentVariable('DEVPATH', 'Machine')) {
+            Write-Warn "$skipReason - assembly override not enabled, but DEVPATH is set anyway: developmentMode is already enabled in machine.config, and without DEVPATH no .NET 2.0 program starts"
+            Set-VIDADevPath
+        } else {
+            Write-Warn "$skipReason - DEVPATH not enabled"
+        }
+        return
+    }
+
+    # DEVPATH first: on its own it changes nothing, while developmentMode without it
+    # stops every CLR 2.0 program, so an interruption never leaves only developmentMode
+    Set-VIDADevPath
+
+    if (-not $dmEnabled) {
+        $backup = "$mcPath.vida-backup"
+        if (-not (Test-Path $backup)) {
+            Copy-Item $mcPath $backup
+            Write-Info "machine.config backed up to $backup"
+        }
+        if ($null -eq $dm) {
+            $rt = $mc.SelectSingleNode('/configuration/runtime')
+            if ($null -eq $rt) {
+                Set-InstallerState -Name 'AddedRuntime' -Value 1 -Kind DWord
+                $rt = $mc.CreateElement('runtime')
+                Add-XmlChild $mc.DocumentElement $rt
+            }
+            Set-InstallerState -Name 'AddedDevelopmentMode' -Value 1 -Kind DWord
+            $dm = $mc.CreateElement('developmentMode')
+            Add-XmlChild $rt $dm
+        } else {
+            Set-InstallerState -Name 'PrevDeveloperInstallation' -Value $dm.GetAttribute('developerInstallation') -Kind String
+        }
+        $dm.SetAttribute('developerInstallation', 'true')
+        Save-XmlAtomic $mc $mcPath
+        Write-OK 'developmentMode enabled in CLR 2.0 machine.config'
+    }
+
+    $userDevPath = [Environment]::GetEnvironmentVariable('DEVPATH', 'User')
+    if ($userDevPath -and -not (Test-VIDADevPath $userDevPath)) {
+        Write-Warn "User DEVPATH ($userDevPath) overrides the machine value for $env:USERNAME at logon"
+    }
+    Write-OK 'SQL Server assembly override (DEVPATH) active'
+}
+
+# Reverts only what Enable-SqlSmoDevPath recorded in the state key
+function Disable-SqlSmoDevPath {
+    $noExpand = [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames
+    $saved = @{}
+    $prevKind = $null
+    $hklm = Open-LocalMachine
+    try {
+        $stateKey = $hklm.OpenSubKey($Script:StateKeyPath)
+        if ($null -ne $stateKey) {
+            try {
+                foreach ($name in $stateKey.GetValueNames()) { $saved[$name] = $stateKey.GetValue($name, $null, $noExpand) }
+                if ($saved.ContainsKey('PreviousDevPath')) { $prevKind = $stateKey.GetValueKind('PreviousDevPath') }
+            } finally { $stateKey.Close() }
+        }
+    } finally { $hklm.Close() }
+
+    $envKey = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey($Script:EnvKeyPath)
+    try { $current = $envKey.GetValue('DEVPATH', $null, $noExpand) } finally { $envKey.Close() }
+    $ownDevPath = Test-VIDADevPath $current
+
+    # machine.config first, DEVPATH after it: a failure in between must not leave
+    # developmentMode without DEVPATH
+    $mcPath = $Script:Clr2MachineConfig
+    $backup = "$mcPath.vida-backup"
+    if ($null -ne $stateKey -and (Test-Path $mcPath)) {
+        $mc = Get-XmlDocument $mcPath
+        $changed = $false
+        $dm = $mc.SelectSingleNode('/configuration/runtime/developmentMode')
+        if ($null -ne $dm) {
+            if ($saved.ContainsKey('AddedDevelopmentMode')) {
+                Remove-XmlChild $dm
+                $changed = $true
+            } elseif ($saved.ContainsKey('PrevDeveloperInstallation')) {
+                if ($saved['PrevDeveloperInstallation']) {
+                    $dm.SetAttribute('developerInstallation', $saved['PrevDeveloperInstallation'])
+                } else {
+                    $dm.RemoveAttribute('developerInstallation')
+                }
+                $changed = $true
+            }
+        }
+        $rt = $mc.SelectSingleNode('/configuration/runtime')
+        if ($saved.ContainsKey('AddedRuntime') -and $null -ne $rt -and $null -eq $rt.SelectSingleNode('*')) {
+            Remove-XmlChild $rt
+            $changed = $true
+        }
+        if ($changed) {
+            # Put the original bytes back if nothing else changed since the backup
+            if ((Test-Path $backup) -and (Get-NormalizedXml (Get-XmlDocument $backup)) -eq (Get-NormalizedXml $mc)) {
+                Copy-Item $backup "$mcPath.tmp" -Force
+                [IO.File]::Replace("$mcPath.tmp", $mcPath, [NullString]::Value)
+            } else {
+                Save-XmlAtomic $mc $mcPath
+            }
+            Write-Info 'Reverted developmentMode in CLR 2.0 machine.config'
+        }
+    }
+
+    # Written straight to the registry to keep the original value kind; no broadcast,
+    # so it takes effect after the reboot uninstall offers
+    if ($ownDevPath) {
+        $envKey = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey($Script:EnvKeyPath, $true)
+        try {
+            if ($saved.ContainsKey('PreviousDevPath')) {
+                $envKey.SetValue('DEVPATH', $saved['PreviousDevPath'], $prevKind)
+                Write-Info "Restored previous DEVPATH: $($saved['PreviousDevPath'])"
+            } else {
+                $envKey.DeleteValue('DEVPATH', $false)
+                Write-Info 'Removed: DEVPATH'
+            }
+        } finally { $envKey.Close() }
+    } elseif ($current) {
+        Write-Info "DEVPATH ($current) was not set by this installer - leaving it"
+    }
+
+    if ($null -eq $stateKey) { return }
+    if (Test-Path $backup) {
+        Remove-Item $backup -Force
+        Write-Info "Removed: $backup"
+    }
+    $hklm = Open-LocalMachine
+    try { $hklm.DeleteSubKeyTree($Script:StateKeyPath, $false) } finally { $hklm.Close() }
+}
+
 # --------------- Init ---------------
 
 Import-Checksums

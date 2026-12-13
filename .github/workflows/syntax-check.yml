@@ -5,19 +5,27 @@ on:
     paths:
       - "**.ps1"
       - "**.cmd"
+      - ".github/workflows/**"
   pull_request:
     paths:
       - "**.ps1"
       - "**.cmd"
+      - ".github/workflows/**"
+
+permissions:
+  contents: read
 
 jobs:
   validate:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
+      # Windows PowerShell 5.1, the version the installer runs under
       - name: Validate PowerShell syntax
-        shell: pwsh
+        shell: powershell
         run: |
           $errors = @()
           Get-ChildItem -Recurse -Filter *.ps1 | ForEach-Object {

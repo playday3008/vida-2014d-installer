@@ -213,6 +213,14 @@ foreach ($var in @('VIDA_HOME', 'VIDA_LANGUAGE', 'VIDA_LANGUAGES')) {
     }
 }
 
+# SQL Server assembly override (DEVPATH + developmentMode); best effort, the rest
+# of the cleanup still runs if this fails
+try {
+    Disable-SqlSmoDevPath
+} catch {
+    Write-Warn "Could not revert the DEVPATH / machine.config changes: $_"
+}
+
 # ---- Step 6: Clean firewall rules ----
 Write-Step '6/6' 'Cleaning firewall rules'
 

@@ -2,6 +2,10 @@
 
 Write-Step '6/6' 'Post-installation configuration'
 
+# Step 3 applies it first thing on every run; checked again once VIDA setup has run
+Write-Info 'Verifying SQL Server assembly override (DEVPATH)...'
+Enable-SqlSmoDevPath
+
 # EnableIEHosting (re-apply in case Windows Update removed them)
 Write-Info 'Verifying EnableIEHosting registry keys...'
 foreach ($path in @(

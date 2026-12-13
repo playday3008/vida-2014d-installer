@@ -35,25 +35,25 @@ foreach ($exe in @($javaExe, $javawExe)) {
 }
 Write-OK 'Firewall rules set'
 
-# Firewall rules for SQL Server
-$sqlExe = Get-ChildItem 'C:\Program Files\Microsoft SQL Server' -Filter 'sqlservr.exe' `
-    -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
-if ($sqlExe) {
+# Firewall rules for SQL Server (binaries resolved from the VIDA instance's services)
+$sqlExe = Get-ServiceExePath $Script:SqlServiceName
+if ($sqlExe -and (Test-Path $sqlExe)) {
     $ruleName = 'VIDA - SQL Server'
     netsh advfirewall firewall delete rule name="$ruleName" 2>&1 | Out-Null
     netsh advfirewall firewall add rule `
         name="$ruleName" dir=in action=allow `
-        program="$($sqlExe.FullName)" enable=yes profile=any 2>&1 | Out-Null
+        program="$sqlExe" enable=yes profile=any 2>&1 | Out-Null
+} else {
+    Write-Warn "sqlservr.exe for service $($Script:SqlServiceName) not found - skipping its firewall rule"
 }
 
-$browserExe = Get-ChildItem 'C:\Program Files\Microsoft SQL Server' -Filter 'sqlbrowser.exe' `
-    -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
-if ($browserExe) {
+$browserExe = Get-ServiceExePath 'SQLBrowser'
+if ($browserExe -and (Test-Path $browserExe)) {
     $ruleName = 'VIDA - SQL Browser'
     netsh advfirewall firewall delete rule name="$ruleName" 2>&1 | Out-Null
     netsh advfirewall firewall add rule `
         name="$ruleName" dir=in action=allow `
-        program="$($browserExe.FullName)" enable=yes profile=any 2>&1 | Out-Null
+        program="$browserExe" enable=yes profile=any 2>&1 | Out-Null
 }
 Write-OK 'SQL firewall rules set'
 

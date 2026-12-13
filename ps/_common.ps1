@@ -238,6 +238,15 @@ function Test-ServiceExists([string]$Name) {
     return $null -ne (Get-Service -Name $Name -ErrorAction SilentlyContinue)
 }
 
+function Get-ServiceExePath([string]$Name) {
+    $svc = Get-ItemProperty "HKLM:\SYSTEM\CurrentControlSet\Services\$Name" -Name ImagePath -ErrorAction SilentlyContinue
+    if (-not $svc) { return $null }
+    $img = [Environment]::ExpandEnvironmentVariables($svc.ImagePath)
+    # ImagePath is '"C:\path\app.exe" -args', or unquoted for some services
+    if ($img -match '^"?([^"]+?\.exe)') { return $Matches[1] }
+    return $null
+}
+
 function Wait-SqlReady {
     param(
         [string]$Instance = $Script:SqlLocalServer,

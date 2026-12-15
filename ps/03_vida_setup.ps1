@@ -21,6 +21,15 @@ if (Test-Path $Script:VIDAHome) {
     Write-Warn "$($Script:VIDAHome) exists but the VIDA databases are not attached - running VIDA setup again"
 }
 
+# A link from step 4 of an earlier run would make setup install its bundled JDK
+# into the JDK 7u80 directory. DirectoryInfo sees the link itself (dangling too);
+# the non-recursive Delete() removes only the link.
+$vidaJdk = New-Object IO.DirectoryInfo (Join-Path $Script:VIDAHome 'jdk')
+if ($vidaJdk.Exists -and ($vidaJdk.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+    $vidaJdk.Delete()
+    Write-Info "Removed the $($vidaJdk.FullName) link left by a previous run (step 4 recreates it)"
+}
+
 # Find DVD (may already be cached from preflight)
 $dvdDrive = Find-VIDAMedia
 if (-not $dvdDrive) {
@@ -96,6 +105,10 @@ if (Test-Path $compInfo) {
     }
 }
 
+# An earlier run's jboss says nothing about whether this one completed
+$jbossDir = Join-Path $Script:VIDAHome 'jboss'
+$jbossExisted = Test-Path $jbossDir
+
 # Launch setup with __compat_layer env var (belt-and-suspenders with registry method)
 Write-Info "Starting $setupPath ..."
 $env:__compat_layer = 'WIN7RTM'
@@ -108,11 +121,19 @@ if ($proc.ExitCode -ne 0) {
     Write-Warn "Setup exited with code $($proc.ExitCode)"
 }
 
-if (-not (Test-Path $Script:VIDAHome)) {
-    throw "VIDA directory ($($Script:VIDAHome)) not found. Installation may have failed."
-}
-if (-not (Test-VIDADatabase)) {
-    Write-Warn "VIDA databases are not attached yet. If VIDA does not work after the reboot, check the setup logs in $($Script:VIDAHome)\System\Log and re-run the installer."
+# Setup exits with 0 and leaves its log directory behind even when cancelled;
+# only a real install creates jboss. On a re-run over a failed install jboss is already
+# there, so only the databases tell.
+$vidaDb = Test-VIDADatabase
+if (-not $vidaDb) {
+    if (-not (Test-Path $jbossDir) -or ($jbossExisted -and $vidaDb -eq $false)) {
+        throw "VIDA setup was cancelled or did not complete.`nCheck the setup logs in $($Script:VIDAHome)\System\Log, then re-run install.cmd."
+    }
+    if ($null -eq $vidaDb) {
+        Write-Warn "Could not check whether the VIDA databases are attached. Make sure the $($Script:SqlServiceName) service is running, then re-run the installer to verify."
+    } else {
+        Write-Warn "VIDA databases are not attached yet. If VIDA does not work after the reboot, check the setup logs in $($Script:VIDAHome)\System\Log and re-run the installer."
+    }
 }
 
 Write-OK 'VIDA setup completed'

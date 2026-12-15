@@ -49,29 +49,147 @@ $patterns = @(
     'Dice'
     'IsoView'
     'ITEDO'
-    "SQL Server.*$instUpper"
-    'SQL Server.*2014.*Native'
-    'SQL Server.*2014.*Setup'
-    'SQL Server Browser'
-    'SQL Server.*VSS'
     'Java SE Development Kit 7'
 )
+# Shared SQL Server 2014 components, removed only together with the last instance. The
+# SQL Server 2012 Native Client and ODBC Driver 11 for SQL Server that SQL Express also
+# installs are kept: they are client libraries other software may use.
+$sqlSharedPatterns = @(
+    'SQL Server.*2014.*Setup'
+    'SQL Server Browser'
+    'VSS Writer for SQL Server 2014'
+    'Microsoft SQL Server 2014'
+)
+$rsFxProductCode = '{8FB7A1C3-87C4-4933-BE1D-6372CAF6A72E}'
 
-# Include shared SQL 2014 components only if no other instances would be affected
-$sqlInstNames = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Microsoft SQL Server\Instance Names\SQL' -ErrorAction SilentlyContinue
-$otherSqlInst = $false
-if ($sqlInstNames) {
-    foreach ($prop in $sqlInstNames.PSObject.Properties) {
-        if ($prop.Name -like 'PS*') { continue }
-        if ($prop.Name -ne $instUpper) { $otherSqlInst = $true; break }
+# An x86 SQL Server on x64 Windows registers under Wow6432Node
+$sqlRegRoots = @(
+    'HKLM:\SOFTWARE\Microsoft\Microsoft SQL Server'
+    'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Microsoft SQL Server'
+)
+
+# Instance name -> @{ Id = instance ID; Root = registry root it was found under }
+function Get-SqlInstanceMap {
+    $result = @{}
+    foreach ($root in $sqlRegRoots) {
+        $key = Get-Item "$root\Instance Names\SQL" -ErrorAction SilentlyContinue
+        if (-not $key) { continue }
+        foreach ($n in $key.GetValueNames()) {
+            if ($n -and -not $result.ContainsKey($n)) { $result[$n] = @{ Id = $key.GetValue($n); Root = $root } }
+        }
+    }
+    return $result
+}
+
+function Invoke-Uninstall([string]$Name, [string]$FilePath, [string]$Arguments) {
+    Write-Info "Uninstalling: $Name"
+    $spArgs = @{ FilePath = $FilePath; Wait = $true; PassThru = $true }
+    if ($Arguments) { $spArgs.ArgumentList = $Arguments }
+    try {
+        $proc = Start-Process @spArgs
+    } catch {
+        Write-Warn "  Could not uninstall $($Name): $_"
+        return
+    }
+    # 1605: not installed (anymore), 3010: done, reboot required
+    if (@(0, 1605, 3010) -notcontains $proc.ExitCode) {
+        Write-Warn "  Uninstall of $Name failed with exit code $($proc.ExitCode)"
     }
 }
-if (-not $otherSqlInst) {
-    $patterns += 'Microsoft SQL Server 2014'
-} else {
-    Write-Info 'Other SQL instances detected - keeping shared SQL 2014 components'
+
+$sqlInstances = Get-SqlInstanceMap
+$otherSqlInst = @($sqlInstances.Keys | Where-Object { $_ -ne $instUpper }).Count -gt 0
+
+# The VIDA instance is removed through SQL Server setup, which also drops the SQL Server
+# entries in Programs and Features. Runs before the loop below, which removes the setup
+# support MSI that Setup Bootstrap\SQLServer2014\setup.exe belongs to.
+$sqlRemoved = $false
+$sqlInstanceLeft = $false
+$sqlRemovalFailed = $false
+$vidaInst = $sqlInstances[$instUpper]
+if ($vidaInst -and $vidaInst.Id -notlike 'MSSQL12.*') {
+    $sqlInstanceLeft = $true
+    Write-Warn "SQL Server instance $instUpper ($($vidaInst.Id)) is not SQL Server 2014 - remove it from Programs and Features"
+} elseif ($vidaInst) {
+    # ConfigurationState lists the instance's MSI features, 1 = installed and configured;
+    # without it, assume what SQL Express installs by default
+    $instState = Get-ItemProperty "$($vidaInst.Root)\$($vidaInst.Id)\ConfigurationState" -ErrorAction SilentlyContinue
+    $features = @('SQLENGINE')
+    if (-not $instState -or $instState.SQL_Replication_Core_Inst -eq 1) { $features += 'REPLICATION' }
+    if ($instState -and $instState.SQL_FullText_Adv -eq 1) { $features += 'FULLTEXT' }
+    $featureList = $features -join ','
+
+    # Setup Bootstrap sits in the Program Files of the SQL Server build (x64 or x86)
+    $setupCandidates = @()
+    foreach ($regPath in $uninstallPaths) {
+        $arp = Get-ItemProperty ($regPath -replace '\*$', 'Microsoft SQL Server SQLServer2014') -ErrorAction SilentlyContinue
+        if ($arp -and $arp.UninstallString -match '^"?([^"]+\\SQLServer2014)\\') {
+            $setupCandidates += "$($Matches[1])\setup.exe"
+        }
+    }
+    foreach ($pf in @($env:ProgramW6432, $env:ProgramFiles, ${env:ProgramFiles(x86)})) {
+        if ($pf) { $setupCandidates += "$pf\Microsoft SQL Server\120\Setup Bootstrap\SQLServer2014\setup.exe" }
+    }
+    $sqlSetup = $setupCandidates | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+    if (-not $sqlSetup) {
+        # Uninstalls by older versions of this script removed Setup Bootstrap; the Express
+        # package passes the arguments on to its own setup.exe, as in step 2 of install
+        Write-Info 'SQL Server 2014 setup not found in Setup Bootstrap - using the SQL Server Express package'
+        try {
+            $sqlSetup = Get-SqlExpressPackage
+        } catch {
+            Write-Warn "Could not get the SQL Server Express package: $_"
+        }
+    }
+
+    $sqlFailure = $null
+    if (-not $sqlSetup) {
+        $sqlFailure = 'neither SQL Server 2014 setup nor the SQL Server Express package is available'
+    } else {
+        Write-Info "Uninstalling: SQL Server instance $instUpper ($featureList)"
+        Write-Info 'This may take several minutes...'
+        try {
+            # /Q, not /QUIET: the Express package hangs on /QUIET before setup starts (seen
+            # on Windows 7 x86); setup.exe takes either
+            $proc = Start-Process -FilePath $sqlSetup -Wait -PassThru -ArgumentList (
+                "/ACTION=Uninstall /FEATURES=$featureList /INSTANCENAME=$instUpper /Q /HIDECONSOLE")
+            if (@(0, 3010) -notcontains $proc.ExitCode) {
+                $sqlFailure = "SQL Server setup failed with exit code $($proc.ExitCode)"
+            } elseif ((Get-SqlInstanceMap).ContainsKey($instUpper)) {
+                $sqlFailure = 'SQL Server setup finished but the instance is still registered'
+            }
+        } catch {
+            $sqlFailure = "Could not run SQL Server setup: $_"
+        }
+    }
+    if ($sqlFailure) {
+        $sqlInstanceLeft = $true
+        $sqlRemovalFailed = $true
+        Write-Warn "SQL Server instance $instUpper was not removed: $sqlFailure"
+        if ($sqlSetup) {
+            $pf = if ($env:ProgramW6432) { $env:ProgramW6432 } else { $env:ProgramFiles }
+            Write-Warn "  Setup log: $pf\Microsoft SQL Server\120\Setup Bootstrap\Log\Summary.txt"
+        }
+        Write-Warn '  Its directories and all SQL Server components are kept; fix the cause and run uninstall.cmd again.'
+    } else {
+        $sqlRemoved = $true
+        Write-OK "SQL Server instance $instUpper removed"
+    }
 }
 
+if ($sqlRemovalFailed) {
+    Write-Info 'Keeping all SQL Server components so the uninstall can be retried'
+} elseif ($sqlInstanceLeft) {
+    Write-Info "Keeping all SQL Server components: SQL Server instance $instUpper stays installed"
+} elseif ($otherSqlInst) {
+    Write-Info 'Other SQL instances detected - keeping shared SQL 2014 components'
+    $patterns += "SQL Server.*$instUpper"
+} else {
+    $patterns += "SQL Server.*$instUpper"
+    $patterns += $sqlSharedPatterns
+}
+
+$vidaRegistrations = @()
 foreach ($regPath in $uninstallPaths) {
     $apps = Get-ItemProperty $regPath -ErrorAction SilentlyContinue
     foreach ($app in $apps) {
@@ -83,35 +201,49 @@ foreach ($regPath in $uninstallPaths) {
         }
         if (-not $match) { continue }
 
-        Write-Info "Uninstalling: $name"
-        try {
-            if ($app.UninstallString -match '\{[^}]+\}') {
-                $guid = ([regex]'\{[^}]+\}').Match($app.UninstallString).Value
-                $proc = Start-Process msiexec -ArgumentList "/x $guid /quiet /norestart" `
-                    -Wait -PassThru -ErrorAction SilentlyContinue
-            } elseif ($app.QuietUninstallString) {
-                $qs = $app.QuietUninstallString.Trim()
-                if ($qs -match '^"([^"]+)"\s*(.*)$') {
-                    $qExe = $Matches[1]; $qArgs = $Matches[2].Trim()
-                } elseif ($qs -match '^(\S+)\s*(.*)$') {
-                    $qExe = $Matches[1]; $qArgs = $Matches[2].Trim()
-                } else {
-                    Write-Warn "  Skipping malformed uninstall string: $qs"
-                    continue
-                }
-                $spArgs = @{ FilePath = $qExe; Wait = $true; PassThru = $true; ErrorAction = 'SilentlyContinue' }
-                if ($qArgs) { $spArgs.ArgumentList = $qArgs }
-                $proc = Start-Process @spArgs
+        if ($app.WindowsInstaller -eq 1 -or $app.UninstallString -match '^\s*"?msiexec') {
+            # MSI entries are keyed by their product code
+            $guid = if ($app.PSChildName -match '^\{[0-9A-Fa-f-]{36}\}$') { $app.PSChildName }
+                    else { ([regex]'\{[^}]+\}').Match("$($app.UninstallString)").Value }
+            if ($guid) {
+                Invoke-Uninstall -Name $name -FilePath msiexec -Arguments "/x $guid /quiet /norestart"
+                continue
             }
-        } catch {
-            Write-Warn "  Could not uninstall: $_"
+        }
+        if ($app.QuietUninstallString) {
+            $qs = $app.QuietUninstallString.Trim()
+            if ($qs -match '^"([^"]+)"\s*(.*)$') {
+                $qExe = $Matches[1]; $qArgs = $Matches[2].Trim()
+            } elseif ($qs -match '^(\S+)\s*(.*)$') {
+                $qExe = $Matches[1]; $qArgs = $Matches[2].Trim()
+            } else {
+                Write-Warn "Skipping $($name): malformed uninstall string: $qs"
+                continue
+            }
+            Invoke-Uninstall -Name $name -FilePath $qExe -Arguments $qArgs
+        } elseif ($app.PSChildName -like 'Microsoft SQL Server*') {
+            if ($sqlRemoved) {
+                Write-Info "Skipping: $name (managed by SQL Server setup)"
+            } else {
+                Write-Warn "Left in Programs and Features: $name (no SQL Server instance $instUpper was found to remove through SQL Server setup)"
+            }
+        } elseif ($name -match '^VIDA$' -and
+                  $app.UninstallString -match '^"?([^"]*\\InstallShield Installation Information\\\{[^}\\]+\})\\') {
+            # InstallShield's uninstaller cannot run unattended without a recorded
+            # response file; the files go in step 3, the registration in step 4
+            $vidaRegistrations += @{ Name = $name; Key = $app.PSPath; Dir = $Matches[1] }
+            Write-Info "Skipping: $name (no silent uninstaller - removed manually below)"
+        } else {
+            Write-Warn "Not uninstalled: $name (no silent uninstall command) - remove it from Programs and Features"
         }
     }
 }
 
 # SQL Server RsFx driver (can block other uninstalls)
-Start-Process msiexec -ArgumentList '/x {8FB7A1C3-87C4-4933-BE1D-6372CAF6A72E} /quiet' `
-    -Wait -ErrorAction SilentlyContinue
+if (-not $sqlInstanceLeft -and -not $otherSqlInst -and
+    @($uninstallPaths | Where-Object { Test-Path -LiteralPath ($_ -replace '\*$', $rsFxProductCode) }).Count -gt 0) {
+    Invoke-Uninstall -Name 'SQL Server RsFx driver' -FilePath msiexec -Arguments "/x $rsFxProductCode /quiet /norestart"
+}
 
 # ---- Step 3: Clean directories ----
 Write-Step '3/6' 'Cleaning directories'
@@ -137,6 +269,12 @@ foreach ($root in @("$env:ProgramFiles\Microsoft SQL Server", "${env:ProgramFile
     if (-not (Test-Path $root)) { continue }
     foreach ($sub in (Get-ChildItem $root -Directory -ErrorAction SilentlyContinue)) {
         if ($sub.Name -match "^(MSSQL|MSAS|MSRS)12\.$([regex]::Escape($instUpper))$") {
+            # Without its directory a still registered instance cannot start, and
+            # install.cmd would take it as installed
+            if ($sqlInstanceLeft) {
+                Write-Warn "Keeping: $($sub.FullName) (SQL Server instance $instUpper is still installed)"
+                continue
+            }
             Write-Info "Removing: $($sub.FullName)"
             Remove-Item $sub.FullName -Recurse -Force -ErrorAction SilentlyContinue
         }
@@ -157,6 +295,11 @@ foreach ($root in @("$env:ProgramFiles\Microsoft SQL Server", "${env:ProgramFile
 
 foreach ($dir in $dirs) {
     if (Test-Path $dir) {
+        # Holds the SQL Server Express package a retry may need
+        if ($sqlRemovalFailed -and $dir -eq $Script:VIDAInstallDir) {
+            Write-Warn "Keeping: $dir (needed to retry the SQL Server instance removal)"
+            continue
+        }
         Write-Info "Removing: $dir"
         Remove-Item $dir -Recurse -Force -ErrorAction SilentlyContinue
     }
@@ -184,6 +327,22 @@ foreach ($key in $regKeys) {
     if (Test-Path $key) {
         Remove-Item $key -Recurse -Force -ErrorAction SilentlyContinue
         Write-Info "Removed: $key"
+    }
+}
+
+# VIDA's Programs and Features entry and InstallShield uninstaller cache, once its
+# files are gone
+foreach ($reg in $vidaRegistrations) {
+    if (Test-Path $Script:VIDAHome) {
+        Write-Warn "Keeping the $($reg.Name) entry in Programs and Features: $($Script:VIDAHome) could not be removed"
+        continue
+    }
+    Remove-Item -LiteralPath $reg.Dir -Recurse -Force -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath $reg.Key -Recurse -Force -ErrorAction SilentlyContinue
+    if ((Test-Path -LiteralPath $reg.Key) -or (Test-Path -LiteralPath $reg.Dir)) {
+        Write-Warn "Could not fully remove the $($reg.Name) entry from Programs and Features ($($reg.Key), $($reg.Dir))"
+    } else {
+        Write-Info "Removed: $($reg.Name) from Programs and Features ($($reg.Dir))"
     }
 }
 

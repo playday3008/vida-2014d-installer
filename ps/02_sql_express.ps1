@@ -8,13 +8,7 @@ if (Test-ServiceExists $Script:SqlServiceName) {
     Start-Service 'SQLBrowser' -ErrorAction SilentlyContinue
     Wait-SqlReady | Out-Null
 } else {
-    $sqlExe = Invoke-Download `
-        -FileName 'SQLEXPR2014SP3_x64_ENU.exe' `
-        -FileName86 'SQLEXPR2014SP3_x86_ENU.exe' `
-        -Url 'https://download.microsoft.com/download/3/9/f/39f968fa-debb-4960-8f9e-0e7bb3035959/SQLEXPR_x64_ENU.exe' `
-        -Url86 'https://download.microsoft.com/download/3/9/f/39f968fa-debb-4960-8f9e-0e7bb3035959/SQLEXPR_x86_ENU.exe' `
-        -WaybackUrl 'https://web.archive.org/web/2025/https://download.microsoft.com/download/3/9/f/39f968fa-debb-4960-8f9e-0e7bb3035959/SQLEXPR_x64_ENU.exe' `
-        -WaybackUrl86 'https://web.archive.org/web/2025/https://download.microsoft.com/download/3/9/f/39f968fa-debb-4960-8f9e-0e7bb3035959/SQLEXPR_x86_ENU.exe'
+    $sqlExe = Get-SqlExpressPackage
 
     if (-not $sqlExe) {
         throw 'SQL Server Express download failed. See errors above.'

@@ -75,7 +75,7 @@ Write-Host '    - Accept License Agreement' -ForegroundColor White
 Write-Host '' -ForegroundColor White
 Write-Host '  VIDA Configurator: leave "Internet", Save, Close' -ForegroundColor White
 Write-Host '  Reboot prompt: select NO' -ForegroundColor White
-Write-Host '  Exit VIDA Monitor from the system tray' -ForegroundColor White
+Write-Host '  VIDA Monitor: leave it running, the installer closes it' -ForegroundColor White
 Write-Host '' -ForegroundColor White
 Write-Host '============================================' -ForegroundColor White
 
@@ -113,13 +113,65 @@ $jbossExisted = Test-Path $jbossDir
 Write-Info "Starting $setupPath ..."
 $env:__compat_layer = 'WIN7RTM'
 try {
-    $proc = Start-Process -FilePath $setupPath -Wait -PassThru
+    $proc = Start-Process -FilePath $setupPath -PassThru
 } finally {
     Remove-Item Env:\__compat_layer -ErrorAction SilentlyContinue
 }
-if ($proc.ExitCode -ne 0) {
-    Write-Warn "Setup exited with code $($proc.ExitCode)"
+
+# Setup is a chain of processes, each exiting once it has started the next: the
+# InstallShield setup.exe copies itself to %TEMP%\{GUID}\ and runs from there, and the
+# VIDA setup.exe and alba.exe on the media run once per language. Start-Process -Wait
+# would also wait for the JBoss consoles VidaMonitor leaves behind, which never exit.
+# The %TEMP% copies are matched by their {GUID} folder rather than the temp root, whose
+# 8.3 and long forms can differ between %TEMP% and ExecutablePath.
+$mediaRoot = "$dvdDrive\"
+function Get-VidaSetupProcessPaths {
+    foreach ($p in (Get-WmiInstance -ClassName Win32_Process -Filter "Name='setup.exe' OR Name='alba.exe'")) {
+        $path = $p.ExecutablePath
+        if (-not $path) { continue }
+        if ($path.StartsWith($mediaRoot, [StringComparison]::OrdinalIgnoreCase) -or
+            $path -match '\\\{[0-9A-Fa-f]{8}(-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}\}\\setup\.exe$') {
+            $path
+        }
+    }
 }
+
+# Several quiet polls in a row, to bridge the hand-over from one process to the next
+Write-Info 'Waiting for VIDA setup to finish...'
+$quietPolls = 0
+$polls = 0
+$wmiFailures = 0
+while ($quietPolls -lt 3) {
+    Start-Sleep -Seconds 3
+    $polls++
+    try {
+        $paths = @(Get-VidaSetupProcessPaths)
+        $wmiFailures = 0
+        $running = (-not $proc.HasExited) -or ($paths.Count -gt 0)
+    } catch {
+        # A failed WMI query says nothing about whether setup has finished
+        $wmiFailures++
+        if ($wmiFailures -ge 5) {
+            Write-Warn "Cannot list running processes through WMI ($($_.Exception.Message)) - waiting for the launched setup.exe only"
+            $proc.WaitForExit()
+            # It hands over to its %TEMP% copy and exits long before setup is done
+            Wait-ForKey 'Press any key once VIDA setup has finished...'
+            break
+        }
+        $paths = @()
+        $running = $true
+    }
+    if ($running) { $quietPolls = 0 } else { $quietPolls++ }
+    # Every 5 minutes, so a stray installer keeping this loop alive can be found
+    if ($running -and $polls % 100 -eq 0 -and $paths.Count -gt 0) {
+        Write-Info "Still waiting for: $($paths -join ', ')"
+    }
+}
+
+# Setup leaves VidaMonitor and its JBoss consoles running; VidaMonitor starts again
+# at logon
+Write-Info 'Closing VIDA Monitor and JBoss started by setup...'
+Stop-VidaProcesses
 
 # Setup exits with 0 and leaves its log directory behind even when cancelled;
 # only a real install creates jboss. On a re-run over a failed install jboss is already

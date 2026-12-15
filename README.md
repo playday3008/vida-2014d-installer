@@ -71,6 +71,7 @@ Together they make the .NET 2.0 runtime load assemblies found in `DEVPATH` by fi
 
 - **VIDA Monitor or VIDA Configuration closes right after starting:** Re-run `install.cmd`, then reboot. Older versions of this installer could leave `developmentMode` in `machine.config` without `DEVPATH`, which stops every .NET 2.0 program from starting; re-running sets `DEVPATH` again at the start of step 3, even if a later step fails.
 - **SQL Server instance not reachable (step 3):** Start the `MSSQL$VIDA` service (set it to Automatic if it is disabled) and re-run `install.cmd`.
+- **Uninstall warns that the SQL Server instance was not removed:** `uninstall.cmd` removes the `VIDA` instance through SQL Server setup and keeps the instance's directories and all SQL Server components if that fails, so the uninstall can be retried. If SQL Server setup is no longer on the machine (older versions of `uninstall.cmd` removed it), it uses the SQL Server Express package from step 2, downloading it again if needed. The warning names the setup log (`Summary.txt` under `Microsoft SQL Server\120\Setup Bootstrap\Log`); fix the cause and run `uninstall.cmd` again.
 - **Install failed mid-way:** Re-run `install.cmd` — completed steps are skipped automatically.
 - **Install log:** Check `C:\VIDAInstall\install.log` for details on failures.
 - **DVD not detected:** Ensure the VIDA ISO is mounted/burned and accessible on a drive letter D–Z. The installer looks for `setup.exe` at a known path on each drive.

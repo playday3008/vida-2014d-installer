@@ -297,6 +297,12 @@ function Stop-VidaProcesses {
         $procs += Get-Process -Name $p -ErrorAction SilentlyContinue |
             Where-Object { $_.Path -and $_.Path.StartsWith($vidaJdk, [StringComparison]::OrdinalIgnoreCase) }
     }
+    # VidaMonitor starts JBoss in a hidden console that waits on 'pause' after JBoss
+    # stops, so these never exit on their own
+    $cmds = try { Get-WmiInstance -ClassName Win32_Process -Filter "Name='cmd.exe'" } catch { @() }
+    $procs += $cmds |
+        Where-Object { $_.CommandLine -match '\bjboss\.bat\b' } |
+        ForEach-Object { Get-Process -Id $_.ProcessId -ErrorAction SilentlyContinue }
     $procs = @($procs | Where-Object { $_ })
     if ($procs.Count -gt 0) {
         $procs | Stop-Process -Force -ErrorAction SilentlyContinue

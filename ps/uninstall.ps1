@@ -283,6 +283,17 @@ $dirs = @(
     "$env:ProgramFiles\Java\jdk1.7.0_80"
 )
 
+# On older Windows (seen on Windows 7 with Security Essentials running), Remove-Item
+# -Recurse can leave empty folders behind while deletes complete; retry briefly
+function Remove-DirectoryTree([string]$Path) {
+    for ($attempt = 1; $attempt -le 5; $attempt++) {
+        if ($attempt -gt 1) { Start-Sleep -Seconds 2 }
+        Remove-Item -LiteralPath $Path -Recurse -Force -ErrorAction SilentlyContinue
+        if (-not (Test-Path -LiteralPath $Path)) { return }
+    }
+    Write-Warn "Could not remove: $Path"
+}
+
 # Remove SQL Server directories for the VIDA instance
 foreach ($root in @("$env:ProgramFiles\Microsoft SQL Server", "${env:ProgramFiles(x86)}\Microsoft SQL Server")) {
     if (-not (Test-Path $root)) { continue }
@@ -295,7 +306,7 @@ foreach ($root in @("$env:ProgramFiles\Microsoft SQL Server", "${env:ProgramFile
                 continue
             }
             Write-Info "Removing: $($sub.FullName)"
-            Remove-Item $sub.FullName -Recurse -Force -ErrorAction SilentlyContinue
+            Remove-DirectoryTree $sub.FullName
         }
     }
     # The root also holds shared files of other SQL Server versions and tools
@@ -320,7 +331,7 @@ foreach ($dir in $dirs) {
             continue
         }
         Write-Info "Removing: $dir"
-        Remove-Item $dir -Recurse -Force -ErrorAction SilentlyContinue
+        Remove-DirectoryTree $dir
     }
 }
 

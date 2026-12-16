@@ -70,6 +70,12 @@ if (-not $net4) {
 }
 Write-OK '.NET Framework 4 - OK'
 
+# PowerShell 2.0 engine for SQL Server 2014 setup. Checked after .NET 3.5 because it
+# runs on CLR 2.0, and after .NET 4 because the GAC install goes through it. Installed
+# whenever missing, not only before a new SQL Server install: SQL Server setup needs it
+# again to repair or remove the instance.
+Install-Ps2Engine
+
 # Disk space
 $freeGB = [math]::Floor((Get-WmiInstance Win32_LogicalDisk -Filter "DeviceID='C:'").FreeSpace / 1GB)
 if ($freeGB -lt $reqDiskGB) {

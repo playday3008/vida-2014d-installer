@@ -74,11 +74,12 @@ $sqlRegRoots = @(
     'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Microsoft SQL Server'
 )
 
-# Instance name -> @{ Id = instance ID; Root = registry root it was found under }
-function Get-SqlInstanceMap {
+# Instance name -> @{ Id = instance ID; Root = registry root it was found under }, for the
+# database engine (SQL), Analysis Services (OLAP) or Reporting Services (RS)
+function Get-SqlInstanceMap([string]$Kind = 'SQL') {
     $result = @{}
     foreach ($root in $sqlRegRoots) {
-        $key = Get-Item "$root\Instance Names\SQL" -ErrorAction SilentlyContinue
+        $key = Get-Item "$root\Instance Names\$Kind" -ErrorAction SilentlyContinue
         if (-not $key) { continue }
         foreach ($n in $key.GetValueNames()) {
             if ($n -and -not $result.ContainsKey($n)) { $result[$n] = @{ Id = $key.GetValue($n); Root = $root } }
@@ -150,9 +151,18 @@ if ($vidaInst -and $vidaInst.Id -notlike 'MSSQL12.*') {
     }
 
     $sqlFailure = $null
+    $ps2Missing = $false
     if (-not $sqlSetup) {
         $sqlFailure = 'neither SQL Server 2014 setup nor the SQL Server Express package is available'
     } else {
+        # Setup needs PowerShell 2.0 for the removal as well; Windows may have been
+        # upgraded to 24H2+ since the install
+        try {
+            Install-Ps2Engine
+        } catch {
+            $ps2Missing = $true
+            Write-Warn "Could not add PowerShell 2.0: $_"
+        }
         Write-Info "Uninstalling: SQL Server instance $instUpper ($featureList)"
         Write-Info 'This may take several minutes...'
         try {
@@ -180,6 +190,9 @@ if ($vidaInst -and $vidaInst.Id -notlike 'MSSQL12.*') {
         if ($sqlSetup) {
             $pf = if ($env:ProgramW6432) { $env:ProgramW6432 } else { $env:ProgramFiles }
             Write-Warn "  Setup log: $pf\Microsoft SQL Server\120\Setup Bootstrap\Log\Summary.txt"
+        }
+        if ($ps2Missing) {
+            Write-Warn '  PowerShell 2.0, which SQL Server 2014 setup requires, is missing and could not be added (see above).'
         }
         Write-Warn '  Its directories and all SQL Server components are kept; fix the cause and run uninstall.cmd again.'
     } else {
@@ -265,6 +278,75 @@ foreach ($svc in $sharedSqlRunning) {
             Write-Info "Restarted: $svc"
         } else {
             Write-Warn "Could not restart: $svc"
+        }
+    }
+}
+
+# PowerShell 2.0 engine the installer added back for SQL Server 2014 setup. Removed
+# here because step 3 deletes the extracted package GacRemove needs. Whatever keeps it
+# leaves its state values in place, so a later uninstall still removes it.
+$installerState = Get-InstallerState
+if ($installerState.ContainsKey('AddedPowerShell2')) {
+    # Setup of SQL Server 2012 (version 11) and 2014 (12) needs PowerShell 2.0; that of
+    # 2008 (10) and 2008 R2 (10_50) lists Windows PowerShell as a prerequisite. Analysis
+    # Services and Reporting Services instances without a database engine go through the
+    # same setup.
+    $sqlLeft = @(foreach ($kind in @('SQL', 'OLAP', 'RS')) {
+        (Get-SqlInstanceMap $kind).Values | ForEach-Object { $_.Id } |
+            Where-Object { $_ -match '^MS(SQL|AS|RS)(10|10_50|11|12)\.' }
+    })
+    if ($sqlLeft.Count -gt 0) {
+        Write-Info "Keeping the PowerShell 2.0 engine for the remaining instances ($($sqlLeft -join ', ')): SQL Server 2008 to 2014 setup lists it as a prerequisite (2012 and 2014 cannot repair or remove an instance without it)"
+    } else {
+        try {
+            # The registration goes only together with all assemblies, so a failed
+            # removal keeps the registration and its record for the next attempt
+            $ps2Left = @()
+            if (Get-Ps2Package) {
+                # Without a recorded locale, every language's resources the package has
+                $ps2Assemblies = @(Get-Ps2Assemblies $installerState['Ps2Locale'])
+                $gacPaths = @($ps2Assemblies | ForEach-Object { Get-Clr2GacPath $_ })
+                $wasInGac = @($gacPaths | ForEach-Object { Test-Path -LiteralPath $_ })
+                $publish = New-GacPublisher
+                foreach ($asm in $ps2Assemblies) { $publish.GacRemove($asm) }
+                $removedCount = 0
+                for ($i = 0; $i -lt $gacPaths.Count; $i++) {
+                    if (Test-Path -LiteralPath $gacPaths[$i]) {
+                        $ps2Left += $gacPaths[$i]
+                    } elseif ($wasInGac[$i]) {
+                        $removedCount++
+                    }
+                }
+                Write-Info "Removed $removedCount PowerShell 2.0 assemblies from the GAC"
+            } else {
+                $ps2Left += 'all of its assemblies (the package ps2DLC.zip is not available)'
+            }
+            if ($ps2Left.Count -gt 0) {
+                Write-Warn 'Could not remove the PowerShell 2.0 engine completely, still in the GAC:'
+                foreach ($item in $ps2Left) { Write-Warn "  $item" }
+                Write-Warn '  Its registration is kept along with them; run uninstall.cmd again to retry.'
+            } else {
+                $hklm = Open-LocalMachine
+                try {
+                    $psKey = $hklm.OpenSubKey($Script:Ps2RegPath, $true)
+                    if ($null -ne $psKey) {
+                        try {
+                            $psKey.DeleteSubKeyTree('PowerShellEngine', $false)
+                            if ($installerState.ContainsKey('AddedPowerShell2Install')) {
+                                $psKey.DeleteValue('Install', $false)
+                            } elseif ($installerState.ContainsKey('PrevPowerShell2Install')) {
+                                $stateKey = $hklm.OpenSubKey($Script:StateKeyPath)
+                                try { $prevKind = $stateKey.GetValueKind('PrevPowerShell2Install') } finally { $stateKey.Close() }
+                                $psKey.SetValue('Install', $installerState['PrevPowerShell2Install'], $prevKind)
+                            }
+                        } finally { $psKey.Close() }
+                    }
+                } finally { $hklm.Close() }
+                Write-Info "Removed: PowerShell 2.0 engine registration (HKLM\$($Script:Ps2RegPath)\PowerShellEngine)"
+                Remove-InstallerState @('AddedPowerShell2', 'AddedPowerShell2Install', 'PrevPowerShell2Install', 'Ps2Locale')
+            }
+        } catch {
+            Write-Warn "Could not fully remove the PowerShell 2.0 engine: $_"
         }
     }
 }

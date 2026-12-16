@@ -272,6 +272,236 @@ function Invoke-SqlExpressPackage([string]$Path, [string]$Arguments) {
     }
 }
 
+# --------------- PowerShell 2.0 engine ---------------
+
+# SQL Server 2014 setup fails (exit 0x85940001) where Windows no longer knows the
+# MicrosoftWindowsPowerShellV2 feature (Windows 11 24H2+, Server 2025). Microsoft's
+# ps2DLC.zip puts the engine back: CLR 2.0 assemblies for the GAC plus registry values.
+# HKLM\SOFTWARE\Microsoft\PowerShell\1 also holds the ShellIds PowerShell 5.1 uses, so
+# only PowerShellEngine and the Install value are ever written or removed.
+# powershell.exe -Version 2 cannot confirm the engine works: on those Windows versions it
+# starts 5.1 instead, whatever is installed.
+$Script:Ps2RegPath    = 'SOFTWARE\Microsoft\PowerShell\1'
+$Script:Ps2PackageDir = Join-Path $Script:VIDAInstallDir 'ps2DLC'
+$Script:Ps2Arch       = if ($Script:Is64Bit) { 'amd64' } else { 'x86' }
+
+# Extracted package in $Script:Ps2PackageDir, downloading ps2DLC.zip if needed; $null if
+# it is not available
+function Get-Ps2Package {
+    if (-not (Test-Path (Join-Path $Script:Ps2PackageDir 'Binaries'))) {
+        $zip = Invoke-Download `
+            -FileName 'ps2DLC.zip' `
+            -Url 'https://download.microsoft.com/download/2b37839b-e146-465a-a78c-c9066609c553/ps2DLC.zip' `
+            -WaybackUrl 'https://web.archive.org/web/2026/https://download.microsoft.com/download/2b37839b-e146-465a-a78c-c9066609c553/ps2DLC.zip'
+        if (-not $zip) { return $null }
+        # Extracted next to it and moved into place only when complete, so an interrupted
+        # extraction is never taken for the package. The zip holds a ps2DLC folder.
+        $tmp = "$($Script:Ps2PackageDir).extract"
+        if (Test-Path $tmp) { Remove-Item $tmp -Recurse -Force }
+        Expand-Archive -LiteralPath $zip -DestinationPath $tmp
+        if (Test-Path $Script:Ps2PackageDir) { Remove-Item $Script:Ps2PackageDir -Recurse -Force }
+        Move-Item -LiteralPath (Join-Path $tmp (Split-Path -Leaf $Script:Ps2PackageDir)) -Destination $Script:Ps2PackageDir
+        Remove-Item $tmp -Recurse -Force
+    }
+    return $Script:Ps2PackageDir
+}
+
+# Assemblies in the extracted package for the OS architecture, with the resources for
+# $Locale, or for every language the package has if none is given
+function Get-Ps2Assemblies([string]$Locale) {
+    $resRoot = Join-Path $Script:Ps2PackageDir "ResourceBinaries\$($Script:Ps2Arch)"
+    $dirs = @(Join-Path $Script:Ps2PackageDir "Binaries\$($Script:Ps2Arch)")
+    if ($Locale) {
+        $dirs += Join-Path $resRoot $Locale
+    } else {
+        $dirs += @(Get-ChildItem $resRoot -Directory -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName })
+    }
+    foreach ($dir in $dirs) {
+        Get-ChildItem $dir -Filter '*.dll' -File -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName }
+    }
+}
+
+# The system locale if the package has resources for it (it ships 11 languages), en-US
+# otherwise
+function Resolve-Ps2Locale {
+    $locale = (Get-WinSystemLocale).Name
+    if (-not (Test-Path (Join-Path $Script:Ps2PackageDir "ResourceBinaries\$($Script:Ps2Arch)\$locale"))) {
+        Write-Info "No PowerShell 2.0 language resources for system locale $locale - using en-US"
+        $locale = 'en-US'
+    }
+    return $locale
+}
+
+# Directory the CLR 2.0 GAC (%SystemRoot%\assembly) keeps the assembly in $Path in;
+# mixed-mode ones like pspluginwkr.dll go to GAC_64/GAC_32
+function Get-Clr2GacPath([string]$Path) {
+    $name = [Reflection.AssemblyName]::GetAssemblyName($Path)
+    $gac = switch ($name.ProcessorArchitecture.ToString()) {
+        'Amd64' { 'GAC_64' }
+        'X86'   { 'GAC_32' }
+        default { 'GAC_MSIL' }
+    }
+    $token = -join @($name.GetPublicKeyToken() | ForEach-Object { $_.ToString('x2') })
+    return "$env:SystemRoot\assembly\$gac\$($name.Name)\$($name.Version)_$($name.CultureInfo.Name)_$token"
+}
+
+# GacInstall/GacRemove report failures to the event log instead of throwing
+function New-GacPublisher {
+    [void][Reflection.Assembly]::Load('System.EnterpriseServices, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b03f5f7f11d50a3a')
+    return New-Object System.EnterpriseServices.Internal.Publish
+}
+
+# Values of the package's regkeyPowerShellEngine.reg. Its regkeyPowerShell.reg is left
+# out: it would also set the machine-wide execution policy to Bypass.
+function Get-Ps2EngineValues {
+    $appBase = "$env:SystemRoot\System32\WindowsPowerShell\v1.0"
+    return [ordered]@{
+        ApplicationBase         = $appBase
+        ConsoleHostAssemblyName = 'Microsoft.PowerShell.ConsoleHost, Version=1.0.0.0, Culture=neutral, PublicKeyToken=31bf3856ad364e35, ProcessorArchitecture=msil'
+        ConsoleHostModuleName   = "$appBase\Microsoft.PowerShell.ConsoleHost.dll"
+        PowerShellVersion       = '2.0'
+        PSCompatibleVersion     = '1.0, 2.0'
+        RuntimeVersion          = 'v2.0.50727'
+    }
+}
+
+function Test-Ps2EngineKey {
+    $hklm = Open-LocalMachine
+    try {
+        $key = $hklm.OpenSubKey("$($Script:Ps2RegPath)\PowerShellEngine")
+        if ($null -eq $key) { return $false }
+        $key.Close()
+        return $true
+    } finally { $hklm.Close() }
+}
+
+# What is missing from the engine Add-Ps2Engine sets up for $Locale; nothing if complete
+function Get-Ps2EngineIssues([string]$Locale) {
+    $regPath = "HKLM\$($Script:Ps2RegPath)"
+    $hklm = Open-LocalMachine
+    try {
+        $psKey = $hklm.OpenSubKey($Script:Ps2RegPath)
+        $engineKey = $hklm.OpenSubKey("$($Script:Ps2RegPath)\PowerShellEngine")
+        try {
+            if ($null -eq $psKey -or $psKey.GetValue('Install') -ne 1) { "$regPath\Install" }
+            $values = Get-Ps2EngineValues
+            foreach ($name in $values.Keys) {
+                if ($null -eq $engineKey -or $engineKey.GetValue($name) -ne $values[$name]) {
+                    "$regPath\PowerShellEngine\$name"
+                }
+            }
+        } finally {
+            if ($null -ne $engineKey) { $engineKey.Close() }
+            if ($null -ne $psKey) { $psKey.Close() }
+        }
+    } finally { $hklm.Close() }
+
+    $assemblies = @(Get-Ps2Assemblies $Locale)
+    if ($assemblies.Count -eq 0) { "assemblies in $($Script:Ps2PackageDir)" }
+    foreach ($asm in $assemblies) {
+        $gacPath = Get-Clr2GacPath $asm
+        if (-not (Test-Path -LiteralPath $gacPath)) { $gacPath }
+    }
+}
+
+function Add-Ps2Engine([string]$Locale) {
+    $assemblies = @(Get-Ps2Assemblies $Locale)
+    $publish = New-GacPublisher
+    foreach ($asm in $assemblies) { $publish.GacInstall($asm) }
+    Write-Info "$($assemblies.Count) PowerShell 2.0 assemblies installed into the GAC"
+
+    $hklm = Open-LocalMachine
+    try {
+        $psKey = $hklm.CreateSubKey($Script:Ps2RegPath)
+        try {
+            # A repair finds the 1 written by the earlier run, so the original stays recorded
+            $prevInstall = $psKey.GetValue('Install')
+            if ($null -eq $prevInstall) {
+                Set-InstallerState -Name 'AddedPowerShell2Install' -Value 1 -Kind DWord
+            } elseif ($prevInstall -ne 1) {
+                Set-InstallerState -Name 'PrevPowerShell2Install' -Value $prevInstall -Kind $psKey.GetValueKind('Install')
+            }
+            if ($prevInstall -ne 1) {
+                $psKey.SetValue('Install', 1, [Microsoft.Win32.RegistryValueKind]::DWord)
+            }
+            $engineKey = $psKey.CreateSubKey('PowerShellEngine')
+            try {
+                $values = Get-Ps2EngineValues
+                foreach ($name in $values.Keys) { $engineKey.SetValue($name, $values[$name]) }
+            } finally { $engineKey.Close() }
+        } finally { $psKey.Close() }
+    } finally { $hklm.Close() }
+    Write-Info "Registered the engine in HKLM\$($Script:Ps2RegPath)\PowerShellEngine"
+}
+
+# Makes sure SQL Server 2014 setup finds the PowerShell 2.0 engine: re-checks an engine
+# this installer added and repairs it if an earlier run left it incomplete, and adds it
+# where Windows no longer has the feature. Throws if it cannot be added.
+function Install-Ps2Engine {
+    $state = Get-InstallerState
+    if ($state.ContainsKey('AddedPowerShell2')) {
+        if (-not (Get-Ps2Package)) {
+            if (Test-Ps2EngineKey) {
+                Write-Warn 'PowerShell 2.0 package not available - could not check the PowerShell 2.0 engine'
+                return
+            }
+            throw 'PowerShell 2.0 package download failed. See errors above.'
+        }
+        # Without a recorded locale it is not known which resources an earlier run
+        # installed, so none is recorded now and uninstall removes those of every language
+        $locale = if ($state.ContainsKey('Ps2Locale')) { $state['Ps2Locale'] } else { Resolve-Ps2Locale }
+        $issues = @(Get-Ps2EngineIssues $locale)
+        if ($issues.Count -eq 0) {
+            Write-OK 'PowerShell 2.0 engine - OK'
+            return
+        }
+        Write-Warn "PowerShell 2.0 engine from an earlier run is incomplete, missing: $($issues -join ', ')"
+        Write-Info 'Adding the PowerShell 2.0 engine again, because SQL Server 2014 setup requires it.'
+    } elseif (Test-Ps2EngineKey) {
+        Write-OK 'PowerShell 2.0 engine - OK'
+        return
+    } elseif (-not (Get-Command Get-WindowsOptionalFeature -ErrorAction SilentlyContinue)) {
+        # Windows 7: the engine is part of the OS, so its registration should be there
+        Write-Warn "PowerShell 2.0 engine not registered (HKLM\$($Script:Ps2RegPath)\PowerShellEngine missing) - SQL Server 2014 setup may fail"
+        return
+    } else {
+        $feature = $null
+        try {
+            $feature = Get-WindowsOptionalFeature -Online -FeatureName MicrosoftWindowsPowerShellV2
+        } catch {
+            # 0x800F080C: feature name unknown, the expected answer where it was removed
+            if ($_.Exception.HResult -ne 0x800F080C) {
+                Write-Warn "Could not query the MicrosoftWindowsPowerShellV2 feature: $($_.Exception.Message)"
+                Write-Warn 'Not adding PowerShell 2.0; SQL Server setup reports it if it is missing.'
+                return
+            }
+        }
+        if ($feature) {
+            # A disabled feature is fine, SQL Server setup only fails when it is unknown
+            Write-OK "PowerShell 2.0 feature present ($($feature.State)) - OK"
+            return
+        }
+        Write-Info 'This Windows version no longer includes PowerShell 2.0.'
+        Write-Info 'Adding the PowerShell 2.0 engine back, because SQL Server 2014 setup requires it.'
+        if (-not (Get-Ps2Package)) {
+            throw 'PowerShell 2.0 package download failed. See errors above.'
+        }
+        # Mostly the selection of the package's own loadGAC.ps1: engine for the OS
+        # architecture, resources for the system locale, but en-US where the package has
+        # none for it rather than none at all
+        $locale = Resolve-Ps2Locale
+        Set-InstallerState -Name 'AddedPowerShell2' -Value 1 -Kind DWord
+        Set-InstallerState -Name 'Ps2Locale' -Value $locale -Kind String
+    }
+
+    Add-Ps2Engine $locale
+    $issues = @(Get-Ps2EngineIssues $locale)
+    if ($issues.Count -gt 0) {
+        throw "PowerShell 2.0 engine still incomplete after adding it, missing: $($issues -join ', ')"
+    }
+    Write-OK 'PowerShell 2.0 engine added'
+}
+
 # --------------- Service helpers ---------------
 
 function Test-ServiceExists([string]$Name) {
@@ -468,7 +698,8 @@ function Get-VIDASettingValue([string]$Key, $Default) {
 $Script:DevPathDir        = Join-Path $Script:VIDAInstallDir 'assemblies'
 $Script:Clr2MachineConfig = "$env:SystemRoot\Microsoft.NET\Framework\v2.0.50727\Config\machine.config"
 $Script:EnvKeyPath        = 'SYSTEM\CurrentControlSet\Control\Session Manager\Environment'
-# HKLM key recording what Enable-SqlSmoDevPath changed, so uninstall reverts only that
+# HKLM key recording what Enable-SqlSmoDevPath and Install-Ps2Engine changed, so
+# uninstall reverts only that; each removes only its own values
 $Script:StateKeyPath      = 'SOFTWARE\VIDA 2014D Installer'
 
 function Test-VIDADevPath([string]$Value) {
@@ -485,6 +716,34 @@ function Set-InstallerState([string]$Name, $Value, [Microsoft.Win32.RegistryValu
     try {
         $key = $hklm.CreateSubKey($Script:StateKeyPath)
         try { $key.SetValue($Name, $Value, $Kind) } finally { $key.Close() }
+    } finally { $hklm.Close() }
+}
+
+function Get-InstallerState {
+    $state = @{}
+    $hklm = Open-LocalMachine
+    try {
+        $key = $hklm.OpenSubKey($Script:StateKeyPath)
+        if ($null -ne $key) {
+            try {
+                foreach ($name in $key.GetValueNames()) { $state[$name] = $key.GetValue($name) }
+            } finally { $key.Close() }
+        }
+    } finally { $hklm.Close() }
+    return $state
+}
+
+# Deletes the values from the state key, and the key once nothing else is left in it
+function Remove-InstallerState([string[]]$Names) {
+    $hklm = Open-LocalMachine
+    try {
+        $key = $hklm.OpenSubKey($Script:StateKeyPath, $true)
+        if ($null -eq $key) { return }
+        try {
+            foreach ($name in $Names) { $key.DeleteValue($name, $false) }
+            $empty = $key.ValueCount -eq 0 -and $key.SubKeyCount -eq 0
+        } finally { $key.Close() }
+        if ($empty) { $hklm.DeleteSubKey($Script:StateKeyPath, $false) }
     } finally { $hklm.Close() }
 }
 
@@ -756,8 +1015,7 @@ function Disable-SqlSmoDevPath {
         Remove-Item $backup -Force
         Write-Info "Removed: $backup"
     }
-    $hklm = Open-LocalMachine
-    try { $hklm.DeleteSubKeyTree($Script:StateKeyPath, $false) } finally { $hklm.Close() }
+    Remove-InstallerState @('AddedRuntime', 'AddedDevelopmentMode', 'PrevDeveloperInstallation', 'PreviousDevPath')
 }
 
 # --------------- Init ---------------

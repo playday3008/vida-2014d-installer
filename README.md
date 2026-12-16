@@ -41,7 +41,7 @@ All three auto-elevate to admin. The installer is idempotent — completed steps
 
 | Step | Script               | What it does                                              |
 |------|----------------------|-----------------------------------------------------------|
-| 1    | `01_preflight.ps1`   | Validates OS, RAM, .NET, disk space, IE, hosts file       |
+| 1    | `01_preflight.ps1`   | Validates OS, RAM, .NET, PS 2.0, disk, IE, hosts file     |
 | 2    | `02_sql_express.ps1` | Installs SQL Server 2014 SP3 Express (skipped if present) |
 | 3    | `03_vida_setup.ps1`  | Launches VIDA DVD installer (interactive)                 |
 | 4    | `04_java_replace.ps1`| Replaces bundled JDK with 7u80                            |
@@ -65,7 +65,17 @@ Together they make the .NET 2.0 runtime load assemblies found in `DEVPATH` by fi
 
 `C:\VIDAInstall\assemblies` holds symlinks to the SQL Server 2014 assemblies in the GAC. Steps 3 and 6 re-check the links and both settings on every run of `install.cmd`, step 3 before anything else, so re-running it repairs a broken setup even if the run stops later. The rest of the re-run needs the VIDA SQL Server instance (`MSSQL$VIDA`) to be running: if it cannot be reached, step 3 stops with an error after that repair instead of guessing whether VIDA is installed.
 
-`uninstall.cmd` reverts only what the installer changed, as recorded in `HKLM\SOFTWARE\VIDA 2014D Installer`: it restores the previous `DEVPATH` or removes it, removes `developmentMode` (and `<runtime>` if the installer added it), deletes `machine.config.vida-backup` and the registry key. If nothing else changed `machine.config` in the meantime, the original file is restored byte for byte. A `developmentMode` that was present before installation is left alone, unless no system `DEVPATH` is left after uninstalling: then it would stop every .NET 2.0 program from starting (for example one left behind by an older version of this installer), so it is removed. A user-level `DEVPATH` does not keep it, since it would only help that one user. `machine.config` is reverted before `DEVPATH`, so a failure in between never leaves `developmentMode` without `DEVPATH`.
+`uninstall.cmd` reverts only what the installer changed, as recorded in `HKLM\SOFTWARE\VIDA 2014D Installer`: it restores the previous `DEVPATH` or removes it, removes `developmentMode` (and `<runtime>` if the installer added it), deletes `machine.config.vida-backup` and its values in the registry key, and the key itself once nothing else is recorded in it. If nothing else changed `machine.config` in the meantime, the original file is restored byte for byte. A `developmentMode` that was present before installation is left alone, unless no system `DEVPATH` is left after uninstalling: then it would stop every .NET 2.0 program from starting (for example one left behind by an older version of this installer), so it is removed. A user-level `DEVPATH` does not keep it, since it would only help that one user. `machine.config` is reverted before `DEVPATH`, so a failure in between never leaves `developmentMode` without `DEVPATH`.
+
+## Windows 11 24H2 and later: PowerShell 2.0
+
+Windows 11 24H2 and later (and Windows Server 2025) no longer include PowerShell 2.0, and SQL Server 2014 setup fails without it (exit code `0x85940001`, a rule failure on the unknown feature `MicrosoftWindowsPowerShellV2`). On these versions step 1 adds the PowerShell 2.0 engine back from Microsoft's own package (`ps2DLC.zip`): it installs the engine assemblies for the OS architecture and the system locale (en-US if the package has no resources for it) into the GAC and registers the engine in `HKLM\SOFTWARE\Microsoft\PowerShell\1\PowerShellEngine`. Unlike the package's `loadGAC.ps1`, it does not import `regkeyPowerShell.reg`, which would also set the machine-wide execution policy to `Bypass`. On older Windows versions, where the feature still exists (even if disabled), nothing is changed.
+
+The result is checked by looking for the registry values and for every installed assembly in the .NET 2.0 GAC (`%SystemRoot%\assembly`), not by starting `powershell.exe -Version 2`: on these Windows versions that prints "PowerShell 2.0 has been deprecated" and starts PowerShell 5.1 regardless. Every later run of `install.cmd` repeats the check and repairs an incomplete engine, downloading the package again if `C:\VIDAInstall` no longer has it.
+
+Security trade-off: PowerShell 2.0 has no AMSI and no script block logging, so a program that loads the engine can use it to get around both.
+
+`uninstall.cmd` adds the engine the same way before it removes the SQL Server instance, if it is missing then (for example after upgrading Windows to 24H2). It removes the engine again (GAC assemblies and registry values, restoring a previous `Install` value) if the installer added it and no SQL Server 2008 to 2014 instance (database engine, Analysis Services or Reporting Services) is left on the machine: setup of those versions needs it (2008 and 2008 R2 list Windows PowerShell as a prerequisite), so it is kept while such an instance exists. If some assemblies cannot be removed from the GAC, the registration is kept as well and a warning lists what is left. Either way it stays recorded in `HKLM\SOFTWARE\VIDA 2014D Installer`, so a later `uninstall.cmd` still removes it.
 
 ## Troubleshooting
 

@@ -105,7 +105,10 @@ function Invoke-Uninstall([string]$Name, [string]$FilePath, [string]$Arguments) 
 }
 
 $sqlInstances = Get-SqlInstanceMap
-$otherSqlInst = @($sqlInstances.Keys | Where-Object { $_ -ne $instUpper }).Count -gt 0
+# Analysis Services and Reporting Services instances, of any name, use the shared
+# components too
+$otherSqlInst = @($sqlInstances.Keys | Where-Object { $_ -ne $instUpper }).Count -gt 0 -or
+    (Get-SqlInstanceMap 'OLAP').Count -gt 0 -or (Get-SqlInstanceMap 'RS').Count -gt 0
 
 # The VIDA instance is removed through SQL Server setup, which also drops the SQL Server
 # entries in Programs and Features. Runs before the loop below, which removes the setup
@@ -206,7 +209,7 @@ if ($sqlRemovalFailed) {
 } elseif ($sqlInstanceLeft) {
     Write-Info "Keeping all SQL Server components: SQL Server instance $instUpper stays installed"
 } elseif ($otherSqlInst) {
-    Write-Info 'Other SQL instances detected - keeping shared SQL 2014 components'
+    Write-Info 'Other SQL Server instances (database engine, Analysis Services or Reporting Services) detected - keeping shared SQL 2014 components'
     $patterns += "SQL Server.*$instUpper"
 } else {
     $patterns += "SQL Server.*$instUpper"

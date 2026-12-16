@@ -245,6 +245,33 @@ function Get-SqlExpressPackage {
         -WaybackUrl86 'https://web.archive.org/web/2025/https://download.microsoft.com/download/3/9/f/39f968fa-debb-4960-8f9e-0e7bb3035959/SQLEXPR_x86_ENU.exe'
 }
 
+# Runs the package from Get-SqlExpressPackage with setup arguments and returns the
+# process. It extracts itself into the working directory as <package name>\ and leaves
+# that behind, so it runs in $Script:VIDAInstallDir and the folder is removed afterwards.
+function Invoke-SqlExpressPackage([string]$Path, [string]$Arguments) {
+    $proc = $null
+    try {
+        # -Wait rather than WaitForExit(): it also waits for the setup.exe the package
+        # starts from the extracted folder
+        $proc = Start-Process -FilePath $Path -ArgumentList $Arguments -WorkingDirectory $Script:VIDAInstallDir -Wait -PassThru
+        return $proc
+    } finally {
+        $extracted = Join-Path $Script:VIDAInstallDir ([IO.Path]::GetFileNameWithoutExtension($Path))
+        if (Test-Path -LiteralPath $extracted) {
+            # No process object: Start-Process threw or the wait was interrupted (Ctrl+C),
+            # and setup may still be running from the folder
+            if ($proc -and $proc.HasExited) {
+                Remove-Item -LiteralPath $extracted -Recurse -Force -ErrorAction SilentlyContinue
+                if (Test-Path -LiteralPath $extracted) {
+                    Write-Warn "Could not remove the extracted SQL Server Express package: $extracted"
+                }
+            } else {
+                Write-Warn "Left the extracted SQL Server Express package in place, SQL Server setup may still be running from it: $extracted"
+            }
+        }
+    }
+}
+
 # --------------- Service helpers ---------------
 
 function Test-ServiceExists([string]$Name) {

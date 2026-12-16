@@ -84,6 +84,7 @@ VIDA setup's language pass connects through the legacy 32-bit ODBC driver (`{SQL
 ## Troubleshooting
 
 - **VIDA Monitor or VIDA Configuration closes right after starting:** Re-run `install.cmd`, then reboot. Older versions of this installer could leave `developmentMode` in `machine.config` without `DEVPATH`, which stops every .NET 2.0 program from starting; re-running sets `DEVPATH` again at the start of step 3, even if a later step fails.
+- **SQL Server installation fails (step 2):** The installer prints the exit message and the component errors from SQL Server setup's summary log, followed by its path (`Summary.txt` under `Microsoft SQL Server\120\Setup Bootstrap\Log`), which has the full details.
 - **SQL Server instance not reachable (step 3):** Start the `MSSQL$VIDA` service (set it to Automatic if it is disabled) and re-run `install.cmd`.
 - **Uninstall warns that the SQL Server instance was not removed:** `uninstall.cmd` removes the `VIDA` instance through SQL Server setup and keeps the instance's directories and all SQL Server components if that fails, so the uninstall can be retried. If SQL Server setup is no longer on the machine (older versions of `uninstall.cmd` removed it), it uses the SQL Server Express package from step 2, downloading it again if needed. The warning names the setup log (`Summary.txt` under `Microsoft SQL Server\120\Setup Bootstrap\Log`); fix the cause and run `uninstall.cmd` again.
 - **Install failed mid-way:** Re-run `install.cmd` — completed steps are skipped automatically.

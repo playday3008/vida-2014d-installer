@@ -43,3 +43,29 @@ if (Test-ServiceExists $Script:SqlServiceName) {
 
     Write-OK "SQL Server 2014 SP3 Express installed (instance: $($Script:SqlInstance))"
 }
+
+# Set on every run, so re-running install.cmd repairs them
+$aliases = Get-SqlClientAliases
+$aliasConflict = $false
+foreach ($view in $Script:SqlAliasViews) {
+    $where = "HKLM\$($Script:SqlAliasKeyPath)"
+    if ($Script:Is64Bit) { $where += " ($($view -replace 'Registry', '')-bit view)" }
+    $hklm = Open-LocalMachine $view
+    try {
+        $key = $hklm.CreateSubKey($Script:SqlAliasKeyPath)
+        try {
+            foreach ($name in $aliases.Keys) {
+                $current = $key.GetValue($name)
+                if ($null -eq $current) {
+                    $key.SetValue($name, $aliases[$name])
+                } elseif ($current -ne $aliases[$name]) {
+                    $aliasConflict = $true
+                    Write-Warn "SQL client alias $name in $where is already set to '$current' - leaving it"
+                }
+            }
+        } finally { $key.Close() }
+    } finally { $hklm.Close() }
+}
+if (-not $aliasConflict) {
+    Write-OK "SQL client aliases $(@($aliases.Keys) -join ', ') -> local named pipe - OK"
+}

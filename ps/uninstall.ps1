@@ -463,6 +463,33 @@ foreach ($reg in $vidaRegistrations) {
     }
 }
 
+# SQL client aliases from install step 2, unless something else changed them
+$aliases = Get-SqlClientAliases
+foreach ($view in $Script:SqlAliasViews) {
+    $where = "HKLM\$($Script:SqlAliasKeyPath)"
+    if ($Script:Is64Bit) { $where += " ($($view -replace 'Registry', '')-bit view)" }
+    $hklm = Open-LocalMachine $view
+    try {
+        $key = $hklm.OpenSubKey($Script:SqlAliasKeyPath, $true)
+        if ($null -eq $key) { continue }
+        $removedAlias = $false
+        try {
+            foreach ($name in $aliases.Keys) {
+                if ($key.GetValue($name) -ceq $aliases[$name]) {
+                    $key.DeleteValue($name)
+                    $removedAlias = $true
+                    Write-Info "Removed: SQL client alias $name ($where)"
+                }
+            }
+            $aliasKeyEmpty = $key.ValueCount -eq 0 -and $key.SubKeyCount -eq 0
+        } finally { $key.Close() }
+        if ($removedAlias -and $aliasKeyEmpty) {
+            $hklm.DeleteSubKey($Script:SqlAliasKeyPath, $false)
+            Write-Info "Removed: $where (empty)"
+        }
+    } finally { $hklm.Close() }
+}
+
 # EnableIEHosting
 foreach ($path in @(
     'HKLM:\SOFTWARE\Microsoft\.NETFramework'

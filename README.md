@@ -77,6 +77,10 @@ Security trade-off: PowerShell 2.0 has no AMSI and no script block logging, so a
 
 `uninstall.cmd` adds the engine the same way before it removes the SQL Server instance, if it is missing then (for example after upgrading Windows to 24H2). It removes the engine again (GAC assemblies and registry values, restoring a previous `Install` value) if the installer added it and no SQL Server 2008 to 2014 instance (database engine, Analysis Services or Reporting Services) is left on the machine: setup of those versions needs it (2008 and 2008 R2 list Windows PowerShell as a prerequisite), so it is kept while such an instance exists. If some assemblies cannot be removed from the GAC, the registration is kept as well and a warning lists what is left. Either way it stays recorded in `HKLM\SOFTWARE\VIDA 2014D Installer`, so a later `uninstall.cmd` still removes it.
 
+## SQL client aliases
+
+VIDA setup's language pass connects through the legacy 32-bit ODBC driver (`{SQL Server}`), which can time out reaching `(local)\VIDA` (seen on Windows 11 build 26300), so installing a language other than English fails. Step 2 therefore adds the client aliases `(local)\VIDA` and `.\VIDA` pointing to the instance's local named pipe (`HKLM\SOFTWARE\Microsoft\MSSQLServer\Client\ConnectTo`, in both the 64-bit and the 32-bit registry view on x64) on every Windows version; existing aliases with other targets are left alone, and `uninstall.cmd` removes only the ones still pointing to the pipe.
+
 ## Troubleshooting
 
 - **VIDA Monitor or VIDA Configuration closes right after starting:** Re-run `install.cmd`, then reboot. Older versions of this installer could leave `developmentMode` in `machine.config` without `DEVPATH`, which stops every .NET 2.0 program from starting; re-running sets `DEVPATH` again at the start of step 3, even if a later step fails.

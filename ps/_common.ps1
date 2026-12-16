@@ -537,6 +537,21 @@ function Wait-SqlReady {
     return $false
 }
 
+# VIDA setup's language pass (alba.exe) connects through the legacy 32-bit ODBC driver
+# {SQL Server}, which can time out on (local)\VIDA (seen on Windows 11 build 26300) for
+# reasons not known. Client aliases to the instance's local named pipe fix it. SQL
+# Server listens on that pipe even with the Named Pipes protocol disabled, so they are
+# set on every Windows version. The 32-bit driver reads the 32-bit registry view on x64.
+$Script:SqlAliasKeyPath = 'SOFTWARE\Microsoft\MSSQLServer\Client\ConnectTo'
+$Script:SqlAliasViews   = @([Microsoft.Win32.RegistryView]::Registry64)
+if ($Script:Is64Bit) { $Script:SqlAliasViews += [Microsoft.Win32.RegistryView]::Registry32 }
+
+function Get-SqlClientAliases {
+    $inst = $Script:SqlInstance.ToUpper()
+    $target = "DBNMPNTW,\\.\pipe\MSSQL`$$inst\sql\query"
+    return [ordered]@{ "(local)\$inst" = $target; ".\$inst" = $target }
+}
+
 # Returns $true if the AccessServer database is attached, $false if SQL Server
 # answered and it is not, $null if SQL Server could not be queried (down, login failed)
 function Test-VIDADatabase {

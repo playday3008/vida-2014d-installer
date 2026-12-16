@@ -622,7 +622,8 @@ function Enable-SqlSmoDevPath {
     Write-OK 'SQL Server assembly override (DEVPATH) active'
 }
 
-# Reverts only what Enable-SqlSmoDevPath recorded in the state key
+# Reverts only what Enable-SqlSmoDevPath recorded in the state key, and removes a
+# developmentMode that would otherwise be left without a machine DEVPATH
 function Disable-SqlSmoDevPath {
     $noExpand = [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames
     $saved = @{}
@@ -641,14 +642,17 @@ function Disable-SqlSmoDevPath {
     $envKey = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey($Script:EnvKeyPath)
     try { $current = $envKey.GetValue('DEVPATH', $null, $noExpand) } finally { $envKey.Close() }
     $ownDevPath = Test-VIDADevPath $current
+    # What the machine DEVPATH will be once this has run
+    $devPathAfter = if ($ownDevPath) { $saved['PreviousDevPath'] } else { $current }
 
     # machine.config first, DEVPATH after it: a failure in between must not leave
     # developmentMode without DEVPATH
     $mcPath = $Script:Clr2MachineConfig
     $backup = "$mcPath.vida-backup"
-    if ($null -ne $stateKey -and (Test-Path $mcPath)) {
+    if (Test-Path $mcPath) {
         $mc = Get-XmlDocument $mcPath
         $changed = $false
+        $orphaned = $false
         $dm = $mc.SelectSingleNode('/configuration/runtime/developmentMode')
         if ($null -ne $dm) {
             if ($saved.ContainsKey('AddedDevelopmentMode')) {
@@ -661,6 +665,12 @@ function Disable-SqlSmoDevPath {
                     $dm.RemoveAttribute('developerInstallation')
                 }
                 $changed = $true
+            } elseif ($dm.GetAttribute('developerInstallation') -eq 'true' -and -not $devPathAfter) {
+                # A user DEVPATH does not count: it only helps that one user, while every
+                # other account and service could no longer start a .NET 2.0 program
+                Remove-XmlChild $dm
+                $changed = $true
+                $orphaned = $true
             }
         }
         $rt = $mc.SelectSingleNode('/configuration/runtime')
@@ -676,7 +686,11 @@ function Disable-SqlSmoDevPath {
             } else {
                 Save-XmlAtomic $mc $mcPath
             }
-            Write-Info 'Reverted developmentMode in CLR 2.0 machine.config'
+            if ($orphaned) {
+                Write-Info 'Removed developmentMode left without DEVPATH (it stops every .NET 2.0 program from starting)'
+            } else {
+                Write-Info 'Reverted developmentMode in CLR 2.0 machine.config'
+            }
         }
     }
 

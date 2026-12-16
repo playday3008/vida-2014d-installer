@@ -135,6 +135,32 @@ if (Test-Path $vidaMonitor) {
     Write-OK 'Desktop shortcut created'
 }
 
+# VidaMonitor's tray icon runs IEXPLORE.EXE, which most Windows 10 versions and
+# Windows 11 no longer start; IE 11 still opens through COM automation there
+$launcher = Join-Path $Script:VIDAInstallDir 'Open VIDA.js'
+$launcherLines = @(
+    'var ie = new ActiveXObject("InternetExplorer.Application");'
+    'ie.Visible = true;'
+    'ie.Navigate("http://localhost/Vida");'
+)
+[IO.File]::WriteAllText($launcher, (($launcherLines -join "`r`n") + "`r`n"), [Text.Encoding]::ASCII)
+$ieExe = "$env:ProgramFiles\Internet Explorer\iexplore.exe"
+$icon = if (Test-Path $ieExe) { "$ieExe,0" } else { "$vidaMonitor,0" }
+$shell = New-Object -ComObject WScript.Shell
+foreach ($folder in @(
+    [Environment]::GetFolderPath('CommonDesktopDirectory')
+    [Environment]::GetFolderPath('CommonPrograms')
+)) {
+    $shortcut = $shell.CreateShortcut((Join-Path $folder 'VIDA.lnk'))
+    $shortcut.TargetPath = "$env:SystemRoot\System32\wscript.exe"
+    $shortcut.Arguments = "`"$launcher`""
+    $shortcut.WorkingDirectory = $Script:VIDAInstallDir
+    $shortcut.Description = 'Open VIDA in Internet Explorer'
+    $shortcut.IconLocation = $icon
+    $shortcut.Save()
+}
+Write-OK 'VIDA shortcut created (desktop and Start Menu)'
+
 # Network access (bind JBoss to all interfaces instead of localhost only)
 $standaloneXml = Join-Path $Script:VIDAHome 'jboss\standalone\configuration\standalone.xml'
 if (Test-Path $standaloneXml) {
@@ -164,7 +190,9 @@ Write-Host ''
 Write-Info 'After reboot:'
 Write-Info '  1. Start VIDA Monitor from desktop shortcut'
 Write-Info '  2. Wait for green play icon in system tray'
-Write-Info '  3. Double-click the tray icon to open VIDA in IE'
+Write-Info '  3. Open VIDA with the "VIDA" shortcut (desktop or Start Menu)'
+Write-Info '     Double-clicking the tray icon only works where Internet Explorer 11'
+Write-Info '     still starts on its own (e.g. Windows 7/8.1)'
 
 $patchedLic   = Join-Path $Script:VIDAHome 'patch\license'
 $patchedClass = Join-Path $Script:VIDAHome 'jboss\standalone\deployments\VidaEar.ear\VidaWeb.war\WEB-INF\classes\com\ford\vcc\vida\web\action\LoginAction.class'

@@ -543,12 +543,17 @@ foreach ($name in @('VIDA - java.exe', 'VIDA - javaw.exe',
 }
 Write-OK 'Firewall rules removed'
 
-# Desktop shortcut
+# Shortcuts created by step 6
 $desktopPath = [Environment]::GetFolderPath('CommonDesktopDirectory')
-$shortcut = Join-Path $desktopPath 'VIDA Monitor.lnk'
-if (Test-Path $shortcut) {
-    Remove-Item $shortcut -Force
-    Write-Info 'Desktop shortcut removed'
+foreach ($shortcut in @(
+    (Join-Path $desktopPath 'VIDA Monitor.lnk')
+    (Join-Path $desktopPath 'VIDA.lnk')
+    (Join-Path ([Environment]::GetFolderPath('CommonPrograms')) 'VIDA.lnk')
+)) {
+    if (Test-Path -LiteralPath $shortcut) {
+        Remove-Item -LiteralPath $shortcut -Force
+        Write-Info "Removed: $shortcut"
+    }
 }
 
 Write-Host ''

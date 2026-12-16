@@ -37,6 +37,8 @@ uninstall.cmd      # Full teardown (apps, SQL, registry, firewall, env vars)
 
 All three auto-elevate to admin. The installer is idempotent — completed steps are skipped on re-run. A reboot is required after installation.
 
+After the reboot, start VIDA Monitor from its desktop shortcut, wait for the green play icon in the system tray, then open VIDA with the `VIDA` shortcut on the desktop or in the Start Menu. It opens VIDA in Internet Explorer on every Windows version; double-clicking the tray icon only works where Internet Explorer 11 still starts on its own (e.g. Windows 7/8.1).
+
 ## Installation Steps
 
 | Step | Script               | What it does                                              |
@@ -46,7 +48,7 @@ All three auto-elevate to admin. The installer is idempotent — completed steps
 | 3    | `03_vida_setup.ps1`  | Launches VIDA DVD installer (interactive)                 |
 | 4    | `04_java_replace.ps1`| Replaces bundled JDK with 7u80                            |
 | 5    | `05_vida_patch.ps1`  | Applies patch (license + class files)                     |
-| 6    | `06_post_install.ps1`| DEVPATH override, firewall, registry, desktop shortcut    |
+| 6    | `06_post_install.ps1`| DEVPATH override, firewall, registry, shortcuts           |
 
 ## Machine-wide changes (DEVPATH)
 
@@ -84,6 +86,7 @@ VIDA setup's language pass connects through the legacy 32-bit ODBC driver (`{SQL
 ## Troubleshooting
 
 - **VIDA Monitor or VIDA Configuration closes right after starting:** Re-run `install.cmd`, then reboot. Older versions of this installer could leave `developmentMode` in `machine.config` without `DEVPATH`, which stops every .NET 2.0 program from starting; re-running sets `DEVPATH` again at the start of step 3, even if a later step fails.
+- **"Internet Explorer 11 is no longer supported" when double-clicking the VIDA Monitor tray icon:** Use the `VIDA` shortcut on the desktop or in the Start Menu instead. VIDA Monitor starts `iexplore.exe` directly, which Microsoft disabled on most Windows 10 versions and on Windows 11 (Windows shows this message or opens Microsoft Edge); the shortcut opens Internet Explorer 11 through COM automation, which still works. Re-run `install.cmd` if the shortcut is missing.
 - **SQL Server installation fails (step 2):** The installer prints the exit message and the component errors from SQL Server setup's summary log, followed by its path (`Summary.txt` under `Microsoft SQL Server\120\Setup Bootstrap\Log`), which has the full details.
 - **SQL Server instance not reachable (step 3):** Start the `MSSQL$VIDA` service (set it to Automatic if it is disabled) and re-run `install.cmd`.
 - **Uninstall warns that the SQL Server instance was not removed:** `uninstall.cmd` removes the `VIDA` instance through SQL Server setup and keeps the instance's directories and all SQL Server components if that fails, so the uninstall can be retried. If SQL Server setup is no longer on the machine (older versions of `uninstall.cmd` removed it), it uses the SQL Server Express package from step 2, downloading it again if needed. The warning names the setup log (`Summary.txt` under `Microsoft SQL Server\120\Setup Bootstrap\Log`); fix the cause and run `uninstall.cmd` again.

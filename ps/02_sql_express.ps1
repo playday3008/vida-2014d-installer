@@ -24,7 +24,7 @@ if (Test-ServiceExists $Script:SqlServiceName) {
         '/SQLSVCACCOUNT="NT AUTHORITY\SYSTEM" /BROWSERSVCSTARTUPTYPE=Automatic ' +
         '/TCPENABLED=1 /HIDECONSOLE /ENU /QS'
 
-    $proc = Start-Process -FilePath $sqlExe -ArgumentList $installArgs -Wait -PassThru
+    $proc = Invoke-SqlExpressPackage $sqlExe $installArgs
 
     if ($proc.ExitCode -ne 0 -and $proc.ExitCode -ne 3010) {
         throw "SQL Server installation failed with exit code $($proc.ExitCode)."

@@ -137,6 +137,7 @@ if ($vidaInst -and $vidaInst.Id -notlike 'MSSQL12.*') {
         if ($pf) { $setupCandidates += "$pf\Microsoft SQL Server\120\Setup Bootstrap\SQLServer2014\setup.exe" }
     }
     $sqlSetup = $setupCandidates | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+    $sqlSetupIsPackage = -not $sqlSetup
     if (-not $sqlSetup) {
         # Uninstalls by older versions of this script removed Setup Bootstrap; the Express
         # package passes the arguments on to its own setup.exe, as in step 2 of install
@@ -157,8 +158,12 @@ if ($vidaInst -and $vidaInst.Id -notlike 'MSSQL12.*') {
         try {
             # /Q, not /QUIET: the Express package hangs on /QUIET before setup starts (seen
             # on Windows 7 x86); setup.exe takes either
-            $proc = Start-Process -FilePath $sqlSetup -Wait -PassThru -ArgumentList (
-                "/ACTION=Uninstall /FEATURES=$featureList /INSTANCENAME=$instUpper /Q /HIDECONSOLE")
+            $setupArgs = "/ACTION=Uninstall /FEATURES=$featureList /INSTANCENAME=$instUpper /Q /HIDECONSOLE"
+            $proc = if ($sqlSetupIsPackage) {
+                Invoke-SqlExpressPackage $sqlSetup $setupArgs
+            } else {
+                Start-Process -FilePath $sqlSetup -Wait -PassThru -ArgumentList $setupArgs
+            }
             if (@(0, 3010) -notcontains $proc.ExitCode) {
                 $sqlFailure = "SQL Server setup failed with exit code $($proc.ExitCode)"
             } elseif ((Get-SqlInstanceMap).ContainsKey($instUpper)) {

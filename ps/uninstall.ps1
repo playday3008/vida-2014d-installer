@@ -26,6 +26,12 @@ Write-Step '1/6' 'Stopping VIDA processes and services'
 Stop-VidaProcesses
 
 $instUpper = $Script:SqlInstance.ToUpper()
+# Shared services are started again after step 2 if other SQL instances keep them
+$sharedSqlServices = @('SQLBrowser', 'MSSQLServerADHelper100', 'SQLWriter')
+$sharedSqlRunning = @($sharedSqlServices | Where-Object {
+    $s = Get-Service -Name $_ -ErrorAction SilentlyContinue
+    $s -and $s.Status -eq 'Running'
+})
 foreach ($svc in @("MSSQL`$$instUpper", 'SQLBrowser', "SQLAgent`$$instUpper",
                     'MSSQLServerADHelper100', 'SQLWriter')) {
     $s = Get-Service -Name $svc -ErrorAction SilentlyContinue
@@ -243,6 +249,19 @@ foreach ($regPath in $uninstallPaths) {
 if (-not $sqlInstanceLeft -and -not $otherSqlInst -and
     @($uninstallPaths | Where-Object { Test-Path -LiteralPath ($_ -replace '\*$', $rsFxProductCode) }).Count -gt 0) {
     Invoke-Uninstall -Name 'SQL Server RsFx driver' -FilePath msiexec -Arguments "/x $rsFxProductCode /quiet /norestart"
+}
+
+# Still installed means another instance (or the VIDA instance that could not be
+# removed) uses them
+foreach ($svc in $sharedSqlRunning) {
+    if (Get-Service -Name $svc -ErrorAction SilentlyContinue) {
+        $s = Start-Service $svc -PassThru -ErrorAction SilentlyContinue
+        if ($s -and $s.Status -eq 'Running') {
+            Write-Info "Restarted: $svc"
+        } else {
+            Write-Warn "Could not restart: $svc"
+        }
+    }
 }
 
 # ---- Step 3: Clean directories ----

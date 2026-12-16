@@ -61,13 +61,15 @@ Together they make the .NET 2.0 runtime load assemblies found in `DEVPATH` by fi
 - The .NET 2.0 runtime reads `DEVPATH` as a single directory, so VIDA needs it to itself. If `DEVPATH` was already set, the installer replaces it with a warning and records the old value; `uninstall.cmd` restores it.
 - A user-level `DEVPATH` overrides the system one for that user. The installer warns if the installing user has one.
 
+`developmentMode` and `DEVPATH` have to stay together: with `developmentMode` set and no `DEVPATH`, no .NET 2.0 program on the machine starts (VIDA Monitor and VIDA Configuration close right away, PowerShell 2.0 reports that starting the CLR failed). Older versions of this installer enabled both only while VIDA setup ran and left `developmentMode` behind without `DEVPATH` when step 3 was interrupted, which is what broke VIDA Monitor after a reboot.
+
 `C:\VIDAInstall\assemblies` holds symlinks to the SQL Server 2014 assemblies in the GAC. Steps 3 and 6 re-check the links and both settings on every run of `install.cmd`, step 3 before anything else, so re-running it repairs a broken setup even if the run stops later. The rest of the re-run needs the VIDA SQL Server instance (`MSSQL$VIDA`) to be running: if it cannot be reached, step 3 stops with an error after that repair instead of guessing whether VIDA is installed.
 
 `uninstall.cmd` reverts only what the installer changed, as recorded in `HKLM\SOFTWARE\VIDA 2014D Installer`: it restores the previous `DEVPATH` or removes it, removes `developmentMode` (and `<runtime>` if the installer added it), deletes `machine.config.vida-backup` and the registry key. If nothing else changed `machine.config` in the meantime, the original file is restored byte for byte. A `developmentMode` that was present before installation is left alone.
 
 ## Troubleshooting
 
-- **VIDA Monitor does not start after reboot:** Re-run `install.cmd`, then reboot.
+- **VIDA Monitor or VIDA Configuration closes right after starting:** Re-run `install.cmd`, then reboot. Older versions of this installer could leave `developmentMode` in `machine.config` without `DEVPATH`, which stops every .NET 2.0 program from starting; re-running sets `DEVPATH` again at the start of step 3, even if a later step fails.
 - **SQL Server instance not reachable (step 3):** Start the `MSSQL$VIDA` service (set it to Automatic if it is disabled) and re-run `install.cmd`.
 - **Install failed mid-way:** Re-run `install.cmd` — completed steps are skipped automatically.
 - **Install log:** Check `C:\VIDAInstall\install.log` for details on failures.
